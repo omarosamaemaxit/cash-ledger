@@ -1,6 +1,5 @@
 import { STRINGS } from './strings';
 
-export const DEFAULT_BASE = 'https://cash.inmyhome.qzz.io';
 export const MAX_CENTS = 999999999999;
 
 export class APIError extends Error {
@@ -10,11 +9,43 @@ function privateHost(host) {
   return host === 'localhost' || host === '[::1]' || host.endsWith('.local') ||
     /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
 }
-export function baseConfig(raw = DEFAULT_BASE, allowHttp = false) {
-  const url = new URL(raw.trim());
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') throw new APIError('ADDRESS');
+// Turns what a person types into the base URL this app will use. Nothing is compiled in:
+// the address always comes from the person, and it is checked before it is stored.
+export function parseAddress(raw) {
+  let value = String(raw ?? '').trim().replace(/\s+/g, '');
+  if (!value) throw new APIError('ADDRESS_EMPTY');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) value = 'https://' + value;
+  let url;
+  try { url = new URL(value); } catch { throw new APIError('ADDRESS_INVALID'); }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new APIError('ADDRESS_INVALID');
+  const host = url.hostname.toLowerCase();
+  if (!host || !/[a-z0-9]/.test(host) || /[^a-z0-9.\-:\[\]]/.test(host)) throw new APIError('ADDRESS_INVALID');
   const http = url.protocol === 'http:';
-  return { url: url.origin, http, allowed: !http || (allowHttp && privateHost(url.hostname.toLowerCase())) };
+  const priv = privateHost(host);
+  if (http && !priv) throw new APIError('ADDRESS_INSECURE');
+  const path = url.pathname.replace(/\/+$/, '');
+  if (path && !/^(\/[A-Za-z0-9._~-]+)+$/.test(path)) throw new APIError('ADDRESS_INVALID');
+  return { url: url.origin + path, http, private: priv, allowed: !http || priv };
+}
+export const baseConfig = raw => parseAddress(raw);
+// Asks the address whether it is really our API before the app accepts it.
+export async function probeServer(cfg, fetcher = fetch) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 9_000);
+  const call = async path => {
+    let res;
+    try { res = await fetcher(cfg.url + path, { signal: ctl.signal, redirect: 'error', headers: { accept: 'application/json' } }); }
+    catch (e) { throw new APIError(e?.name === 'AbortError' ? 'ADDRESS_TIMEOUT' : 'ADDRESS_UNREACHABLE'); }
+    const body = await res.json().catch(() => null);
+    return { status: res.status, ok: res.ok, body };
+  };
+  try {
+    const health = await call('/healthz');
+    if (!health.ok || !health.body || health.body.ok !== true) throw new APIError('ADDRESS_NOT_OURS');
+    const guard = await call('/v1/auth/session');
+    if (guard.status !== 401 || !guard.body || typeof guard.body.code !== 'string') throw new APIError('ADDRESS_NOT_OURS');
+    return true;
+  } finally { clearTimeout(timer); }
 }
 export function apiFor(cfg, fetcher = fetch) {
   async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {

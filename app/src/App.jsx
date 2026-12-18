@@ -6,8 +6,9 @@ import * as Store from 'expo-secure-store';
 import { randomUUID } from 'expo-crypto';
 import * as Picker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { APIError, apiFor, baseConfig, cairoDate, DEFAULT_BASE, latin, newest, parseCents } from './contract.mjs';
+import { APIError, apiFor, cairoDate, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
 import { ThemeProvider, useTheme } from './theme';
+import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
 import { ledgerWorkbook, todayStamp } from './export-ledger.js';
 import { saveWorkbook } from './save-file.js';
@@ -16,8 +17,9 @@ import { Button, Field, Heading, Notice, Picks, Spinner, T } from './ui';
 const key = 'cashLedger.biometricSession.v3', marker = 'cashLedger.biometricMarker.v3';
 const webDemo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_WEB_DEMO === 'true';
 const native = Platform.OS !== 'web';
-let cfg, api;
-try { cfg = baseConfig(process.env.EXPO_PUBLIC_API_URL || DEFAULT_BASE, process.env.EXPO_PUBLIC_ALLOW_INSECURE_HTTP === 'true'); api = apiFor(cfg); } catch {}
+// No base URL is compiled in. cfg and api are built from the address the person entered and accepted.
+let cfg = null, api = null;
+function useServer(parsed) { cfg = parsed; api = apiFor(parsed); return parsed; }
 const canUnlock = () => {try{return native && Store.canUseBiometricAuthentication();}catch{return false;}};
 const secureOptions = t => ({ requireAuthentication:true, authenticationPrompt:t('login.biometricEnable') });
 async function removeToken() {
@@ -44,7 +46,8 @@ function LedgerApp() {
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
   const [account,setAccount]=useState(null), [direction,setDirection]=useState('forward');
   const [exportBusy,setExportBusy]=useState(''), [exportNote,setExportNote]=useState('');
-  const [boot,setBoot]=useState(native&&Boolean(cfg?.allowed)), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
+  const [boot,setBoot]=useState(true), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
+  const [server,setServer]=useState(cfg?.url||'');
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
   const live = useRef(true), epoch = useRef(0);
   const logoutWhenExpired=useCallback(async()=>{
@@ -54,10 +57,17 @@ function LedgerApp() {
   },[]);
   useEffect(()=>{
     live.current=true;
-    if(native&&cfg?.allowed){void (async()=>{
-      try{setSavedUnlock(canUnlock()&&(await Store.getItemAsync(marker))===cfg.url);}catch{}
-      finally{if(live.current)setBoot(false);}
-    })();}
+    void (async()=>{
+      const stored=await readServer();
+      if(stored){
+        try{const parsed=useServer(parseAddress(stored));setServer(parsed.url);}
+        catch{await clearServer();}
+      }
+      if(native&&cfg?.allowed){
+        try{setSavedUnlock(canUnlock()&&(await Store.getItemAsync(marker))===cfg.url);}catch{}
+      }
+      if(live.current)setBoot(false);
+    })();
     return()=>{live.current=false;};
   },[]);
   async function restore() {
@@ -81,6 +91,20 @@ function LedgerApp() {
     epoch.current++;setToken(null);setWho(null);setData(null);setBusy(false);setPage('home');
     setNotice('');setHint('');setSavedUnlock(false);
     await api.logout(old).catch(()=>{});
+  }
+  async function acceptServer(parsed) {
+    epoch.current++;
+    useServer(parsed);
+    setServer(parsed.url);
+    setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
+    await removeToken().catch(()=>{});
+  }
+  async function changeServer() {
+    epoch.current++;
+    await removeToken().catch(()=>{});
+    await clearServer();
+    cfg=null; api=null;
+    setServer('');setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
   }
   const refresh = useCallback(async()=>{
     if(!token)return;
@@ -114,7 +138,8 @@ function LedgerApp() {
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
-  if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined}/>;
+  if(!cfg) return <AddressScreen onReady={acceptServer}/>;
+  if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={changeServer}/>;
 
   const tabs = [
     { id:'home', label:t('tab.home') },
@@ -129,9 +154,9 @@ function LedgerApp() {
     <PageTransition routeKey={page + ':' + (account || '')} direction={direction}>
     <ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
-      <Notice text={msg(notice)} onRetry={notice?refresh:undefined}/>
+      <Notice text={msg(notice)} onRetry={notice?refresh:undefined} onAddress={(notice==='OFFLINE'||notice==='TIMEOUT')?changeServer:undefined}/>
       {hint?<Notice warning text={msg(hint)}/>:null}
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer}/>}
       {page!=='settings' && <>
         {!data && busy && <Spinner/>}
         {!data && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
@@ -180,7 +205,34 @@ function LanguageSwitch() {
   </View>;
 }
 
-function Login({hint,onLogin,onUnlock}) {
+function AddressScreen({onReady}) {
+  const {s,t,msg}=useTheme();
+  const [value,setValue]=useState(''), [error,setError]=useState(''), [busy,setBusy]=useState(false);
+  async function submit() {
+    if(busy)return;
+    setBusy(true);setError('');
+    try {
+      const parsed=parseAddress(value);
+      await probeServer(parsed);
+      await writeServer(parsed.url);
+      await onReady(parsed);
+    } catch(e) { setError(e?.code||'REQUEST_ERROR'); }
+    finally { setBusy(false); }
+  }
+  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
+    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.heroMuted}>{t('address.subtitle')}</T></View>
+    <View style={s.card}>
+      <Heading>{t('address.title')}</Heading>
+      <T style={s.muted}>{t('address.hint')}</T>
+      <Field label={t('address.label')} value={value} onChangeText={setValue} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="example.com" maxLength={200} editable={!busy} onSubmitEditing={submit}/>
+      <Notice text={msg(error)}/>
+      <Button title={busy?t('address.checking'):t('address.check')} disabled={busy||!value.trim()} onPress={submit}/>
+    </View>
+    <LanguageSwitch/>
+  </ScrollView></KeyboardAvoidingView>;
+}
+
+function Login({hint,onLogin,onUnlock,onChangeServer}) {
   const {s,t,msg}=useTheme();
   const [username,setUsername]=useState(''), [password,setPassword]=useState(''), [error,setError]=useState(hint), [working,setWorking]=useState(false), [quick,setQuick]=useState(false);
   const supported=native||webDemo, biometric=canUnlock();
@@ -208,6 +260,7 @@ function Login({hint,onLogin,onUnlock}) {
     </View>}
     <LanguageSwitch/>
     {cfg&&<T style={s.small}>{t('login.serverAddress',{url:cfg.url})}</T>}
+    {onChangeServer&&<Button variant="secondary" title={t('app.changeServer')} onPress={onChangeServer}/>}
   </ScrollView></KeyboardAvoidingView>;
 }
 
@@ -369,8 +422,9 @@ function Add({accounts,sources,token,run,done,wide,initialAccount}) {
   </View></>;
 }
 
-function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote}) {
+function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer}) {
   const {s,t,mode,setMode,lang,setLang}=useTheme();
+  const [confirmServer,setConfirmServer]=useState(false);
   const roleLabel = who?.role==='owner'?t('users.owner'):who?.role==='member'?t('users.member'):t('users.viewer');
   const accountCard = <View style={s.card}>
     <Heading>{t('settings.account')}</Heading>
@@ -390,10 +444,22 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
     <Button title={exportBusy?t('export.busy'):t('export.button')} onPress={()=>onExport(null)} disabled={Boolean(exportBusy)}/>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
   </View>;
-  const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username}/> : null;
-  if (wide) return <View style={s.columns}>
-    <View style={s.column}>{accountCard}{appearanceCard}{exportCard}</View>
-    <View style={s.column}>{usersBlock}</View>
+  const serverCard = <View style={s.card}>
+    <Heading>{t('settings.server')}</Heading>
+    <T style={s.label}>{server}</T>
+    <T style={s.muted}>{t('settings.serverHint')}</T>
+    <Button title={t('settings.serverChange')} variant="secondary" onPress={()=>setConfirmServer(true)}/>
   </View>;
-  return <>{accountCard}{appearanceCard}{exportCard}{usersBlock}</>;
+  const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username}/> : null;
+  const confirm = <Modal transparent animationType="fade" visible={confirmServer} onRequestClose={()=>setConfirmServer(false)}><View style={s.modal}><View style={s.modalCard}>
+    <Heading>{t('settings.serverChange')}</Heading>
+    <T>{t('settings.serverWarn')}</T>
+    <T style={s.muted}>{server}</T>
+    <View style={s.horizontal}><Button style={s.fill} variant="danger" title={t('settings.serverConfirm')} onPress={()=>{setConfirmServer(false);onChangeServer();}}/><Button style={s.fill} variant="secondary" title={t('common.back')} onPress={()=>setConfirmServer(false)}/></View>
+  </View></View></Modal>;
+  if (wide) return <><View style={s.columns}>
+    <View style={s.column}>{accountCard}{appearanceCard}{exportCard}</View>
+    <View style={s.column}>{serverCard}{usersBlock}</View>
+  </View>{confirm}</>;
+  return <>{accountCard}{appearanceCard}{exportCard}{serverCard}{usersBlock}{confirm}</>;
 }

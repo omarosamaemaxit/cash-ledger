@@ -21,10 +21,11 @@ export function Picks({title, options, value, onSelect}) {
     {options.map(o=><Button key={o.id} title={o.name} variant="secondary" selected={value===o.id} onPress={()=>onSelect(o.id)}/>)}
   </View></View>;
 }
-export function Notice({text,warning,onRetry}) {
+export function Notice({text,warning,onRetry,onAddress}) {
   const {s,t}=useTheme();
   return text ? <View accessibilityLiveRegion="polite" style={warning?s.warning:s.error}>
     <T style={warning?s.warnText:s.alertText}>{text}</T>
-    {onRetry && <Button variant="secondary" title={t('common.retry')} onPress={onRetry}/>}</View> : null;
+    {onRetry && <Button variant="secondary" title={t('common.retry')} onPress={onRetry}/>}
+    {onAddress && <Button variant="secondary" title={t('app.changeServer')} onPress={onAddress}/>}</View> : null;
 }
 export const Spinner = ({color}) => {const {c,t}=useTheme();return <ActivityIndicator accessibilityLabel={t('common.loading')} color={color||c.mint}/>;};

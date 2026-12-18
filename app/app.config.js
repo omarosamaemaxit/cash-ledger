@@ -1,5 +1,7 @@
 const { withAndroidManifest } = require('@expo/config-plugins');
-const privateHttp = process.env.EXPO_PUBLIC_ALLOW_INSECURE_HTTP === 'true';
+// The app enforces https for public addresses at runtime and allows http only for private ones,
+// so Android must be willing to carry a cleartext connection when the person typed a LAN address.
+const privateHttp = true;
 
 // Tablets and split-screen: let Android resize the window instead of letterboxing it.
 const withResizeable = config => withAndroidManifest(config, cfg => {
@@ -9,11 +11,11 @@ const withResizeable = config => withAndroidManifest(config, cfg => {
 });
 module.exports = {
   expo: {
-    name: 'حركة أموال الشركة', slug: 'cash-ledger-mobile', version: '1.3.0', orientation: 'default',
+    name: 'حركة أموال الشركة', slug: 'cash-ledger-mobile', version: '1.4.0', orientation: 'default',
     owner: 'omarosamaemaxit',
     userInterfaceStyle: 'automatic', backgroundColor: '#F5F7F5', assetBundlePatterns: ['**/*'],
     icon: './assets/icon.png',
-    android: { package: 'com.omar.cashledger.mobile', versionCode: 7, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#101b18' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
+    android: { package: 'com.omar.cashledger.mobile', versionCode: 8, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#101b18' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
     ios: { bundleIdentifier: 'com.omar.cashledger.mobile', supportsTablet: true, infoPlist: { NSAppTransportSecurity: { NSAllowsLocalNetworking: privateHttp } } },
     androidStatusBar: { backgroundColor: '#07522C', barStyle: 'light-content' },
     web: { bundler: 'metro' },
