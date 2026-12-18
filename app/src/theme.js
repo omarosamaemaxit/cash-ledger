@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Platform } from 'react-native';
+import { Platform, useColorScheme } from 'react-native';
 import * as Store from 'expo-secure-store';
+import { LANGS, money, translate } from './strings.js';
+import { errorKey } from './contract.mjs';
 
 // Two palettes, same royal green identity. Every text-on-colour pair is checked at AA (4.5:1) or better.
 // Light: white on #0B6B3A 6.61 · white on #07522C 9.32 · muted #54695C on #F5F7F5 5.49 · danger #9E2B1F on #FDECEA 6.51
@@ -25,59 +27,78 @@ export const palettes = {
   },
 };
 
-function build(c) {
+function build(c, rtl) {
+  const start = rtl ? 'right' : 'left';
+  const end = rtl ? 'left' : 'right';
+  const row = rtl ? 'row-reverse' : 'row';
   return {
-    base:{ flex:1, backgroundColor:c.base, direction:'ltr' }, shell:{ flex:1, backgroundColor:c.header },
+    base:{ flex:1, backgroundColor:c.base, direction: rtl ? 'rtl' : 'ltr' }, shell:{ flex:1, backgroundColor:c.header },
     content:{ flex:1, backgroundColor:c.surface },
-    frame:{ flex:1, width:'100%', maxWidth:610, alignSelf:'center' }, scroll:{ flexGrow:1, padding:18, paddingBottom:28, gap:14 }, rtl:{ textAlign:'right', writingDirection:'rtl' },
-    header:{ flexDirection:'row-reverse', alignItems:'center', justifyContent:'space-between', paddingHorizontal:20, paddingTop:9, paddingBottom:12, gap:8, backgroundColor:c.header }, wordmark:{ alignItems:'flex-end', gap:3, flex:1 }, over:{ color:c.onGreenSoft, fontSize:13, fontWeight:'700' }, title:{ color:c.title, fontSize:28, fontWeight:'800' }, sectionTitle:{color:c.text,fontSize:19,fontWeight:'800'},
+    frame:{ flex:1, width:'100%', maxWidth:610, alignSelf:'center' }, wideFrame:{ maxWidth:1020 },
+    scroll:{ flexGrow:1, padding:18, paddingBottom:28, gap:14 }, wideScroll:{ paddingHorizontal:26, gap:16 },
+    rtl:{ textAlign:start, writingDirection: rtl ? 'rtl' : 'ltr' },
+    header:{ flexDirection:row, alignItems:'center', justifyContent:'space-between', paddingHorizontal:20, paddingTop:9, paddingBottom:12, gap:8, backgroundColor:c.header }, wordmark:{ alignItems: rtl ? 'flex-end' : 'flex-start', gap:3, flex:1 }, over:{ color:c.onGreenSoft, fontSize:13, fontWeight:'700' }, title:{ color:c.title, fontSize:28, fontWeight:'800' }, sectionTitle:{color:c.text,fontSize:19,fontWeight:'800'},
     copy:{color:c.text,fontSize:15,lineHeight:23}, muted:{color:c.muted,fontSize:13,lineHeight:20}, heroMuted:{color:c.onGreenSoft,fontSize:13,lineHeight:20}, small:{color:c.muted,fontSize:12,lineHeight:19}, label:{color:c.text,fontSize:15,fontWeight:'700'},
-    hero:{padding:22,backgroundColor:c.hero,borderRadius:24,gap:7,borderWidth:1,borderColor:c.header}, big:{fontSize:36,lineHeight:49,fontWeight:'800',color:'#FFFFFF',textAlign:'right',fontVariant:['tabular-nums']},
-    card:{backgroundColor:c.panel,borderColor:c.line,borderWidth:1,borderRadius:18,padding:15,gap:10}, grid:{ flexDirection:'row-reverse', flexWrap:'wrap', gap:10 }, account:{width:'48%',flexGrow:1,minHeight:94,justifyContent:'space-between'},
-    horizontal:{ flexDirection:'row-reverse', gap:8, alignItems:'center' }, spread:{justifyContent:'space-between'}, wrap:{flexWrap:'wrap'}, fill:{flex:1},
+    hero:{padding:22,backgroundColor:c.hero,borderRadius:24,gap:7,borderWidth:1,borderColor:c.header}, big:{fontSize:36,lineHeight:49,fontWeight:'800',color:'#FFFFFF',textAlign:start,fontVariant:['tabular-nums']},
+    card:{backgroundColor:c.panel,borderColor:c.line,borderWidth:1,borderRadius:18,padding:15,gap:10}, grid:{ flexDirection:row, flexWrap:'wrap', gap:10 }, account:{width:'48%',flexGrow:1,minHeight:94,justifyContent:'space-between'}, accountWide:{width:'23%',flexGrow:1},
+    horizontal:{ flexDirection:row, gap:8, alignItems:'center' }, spread:{justifyContent:'space-between'}, wrap:{flexWrap:'wrap'}, fill:{flex:1},
+    columns:{ flexDirection:row, gap:16, alignItems:'flex-start' }, column:{ flex:1, gap:14, minWidth:0 },
     button:{ minHeight:46, borderRadius:12, backgroundColor:c.mint, paddingHorizontal:14, paddingVertical:10, justifyContent:'center', alignItems:'center' }, secondary:{ backgroundColor:c.panel, borderWidth:1, borderColor:c.line }, danger:{backgroundColor:c.redBg,borderColor:c.redLine,borderWidth:1}, buttonText:{fontWeight:'800',fontSize:14,lineHeight:21,color:c.dark,textAlign:'center'}, inverse:{color:c.mint}, dangerText:{color:c.red}, disabled:{opacity:0.55}, pressed:{opacity:0.77}, compact:{minHeight:40,paddingHorizontal:10},
-    tabs:{flexDirection:'row-reverse',gap:3,borderTopWidth:1,borderColor:c.line,padding:8,backgroundColor:c.panel},tab:{flex:1,minHeight:48,borderRadius:12,alignItems:'center',justifyContent:'center',paddingHorizontal:3},tabActive:{backgroundColor:c.tint},tabText:{color:c.muted,fontSize:12,fontWeight:'700',textAlign:'center'},tabTextActive:{color:c.mint},
-    field:{gap:6}, input:{minHeight:48,borderRadius:12,borderWidth:1,borderColor:c.line,backgroundColor:c.panel,color:c.text,fontSize:16,paddingHorizontal:12,paddingVertical:9,textAlign:'right'}, note:{minHeight:84,textAlignVertical:'top'}, selected:{backgroundColor:c.tint,borderColor:c.mint},
+    tabs:{flexDirection:row,gap:3,borderTopWidth:1,borderColor:c.line,padding:8,backgroundColor:c.panel, justifyContent:'center'}, tabsInner:{flexDirection:row, gap:3, width:'100%', maxWidth:1020},
+    tab:{flex:1,minHeight:48,borderRadius:12,alignItems:'center',justifyContent:'center',paddingHorizontal:3},tabActive:{backgroundColor:c.tint},tabText:{color:c.muted,fontSize:12,fontWeight:'700',textAlign:'center'},tabTextActive:{color:c.mint},
+    field:{gap:6}, input:{minHeight:48,borderRadius:12,borderWidth:1,borderColor:c.line,backgroundColor:c.panel,color:c.text,fontSize:16,paddingHorizontal:12,paddingVertical:9,textAlign:start}, note:{minHeight:84,textAlignVertical:'top'}, selected:{backgroundColor:c.tint,borderColor:c.mint},
     error:{ backgroundColor:c.redBg,borderColor:c.redLine,borderWidth:1,padding:13,borderRadius:12,gap:8 }, warning:{ backgroundColor:c.yellowBg,borderColor:c.yellowLine,borderWidth:1,padding:11,borderRadius:12,gap:8 }, alertText:{color:c.red,fontSize:14,lineHeight:21}, warnText:{color:c.yellow,fontSize:13,lineHeight:20},
-    listRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.line,borderRadius:16,padding:13,gap:7},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:'left'},in:{color:c.mint},out:{color:c.red},
-    badge:{borderRadius:15,paddingHorizontal:8,paddingVertical:3,fontSize:11,fontWeight:'800',color:c.mint,backgroundColor:c.tint,textAlign:'right'},
+    listRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.line,borderRadius:16,padding:13,gap:7},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:end},in:{color:c.mint},out:{color:c.red},
+    badge:{borderRadius:15,paddingHorizontal:8,paddingVertical:3,fontSize:11,fontWeight:'800',color:c.mint,backgroundColor:c.tint,textAlign:start},
     modal:{flex:1,justifyContent:'center',padding:20,backgroundColor:c.backdrop}, modalCard:{width:'100%',maxWidth:450,alignSelf:'center',backgroundColor:c.panel,padding:18, borderColor:c.line,borderWidth:1,borderRadius:22,gap:14},
     preview:{width:70,height:61,borderRadius:10,backgroundColor:c.base}, receipt:{width:'100%',height:290,backgroundColor:c.base,borderRadius:12},
   };
 }
 
-const sheets = { light: build(palettes.light), dark: build(palettes.dark) };
-const STORAGE_KEY = 'cashLedger.theme.v1';
-const ThemeContext = createContext(null);
+const sheets = { 'light|ar': build(palettes.light, true), 'light|en': build(palettes.light, false), 'dark|ar': build(palettes.dark, true), 'dark|en': build(palettes.dark, false) };
+const THEME_KEY = 'cashLedger.theme.v2', LANG_KEY = 'cashLedger.lang.v1';
+const SettingsContext = createContext(null);
 
-async function readSaved() {
+async function read(key) {
   try {
-    if (Platform.OS === 'web') return typeof localStorage === 'undefined' ? null : localStorage.getItem(STORAGE_KEY);
-    return await Store.getItemAsync(STORAGE_KEY);
+    if (Platform.OS === 'web') return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+    return await Store.getItemAsync(key);
   } catch { return null; }
 }
-function writeSaved(mode) {
+function write(key, value) {
   try {
-    if (Platform.OS === 'web') { if (typeof localStorage !== 'undefined') localStorage.setItem(STORAGE_KEY, mode); return; }
-    void Store.setItemAsync(STORAGE_KEY, mode);
+    if (Platform.OS === 'web') { if (typeof localStorage !== 'undefined') localStorage.setItem(key, value); return; }
+    void Store.setItemAsync(key, value);
   } catch {}
 }
 
 export function ThemeProvider({ children }) {
-  const [mode, setMode] = useState('dark');
+  const system = useColorScheme();
+  const [mode, setMode] = useState('system');
+  const [lang, setLangState] = useState('ar');
   useEffect(() => {
     let live = true;
-    readSaved().then(saved => { if (live && (saved === 'light' || saved === 'dark')) setMode(saved); });
+    Promise.all([read(THEME_KEY), read(LANG_KEY)]).then(([savedMode, savedLang]) => {
+      if (!live) return;
+      if (savedMode === 'light' || savedMode === 'dark' || savedMode === 'system') setMode(savedMode);
+      if (LANGS.includes(savedLang)) setLangState(savedLang);
+    });
     return () => { live = false; };
   }, []);
-  const change = useCallback(next => { const m = next === 'light' ? 'light' : 'dark'; setMode(m); writeSaved(m); }, []);
-  const toggle = useCallback(() => change(mode === 'light' ? 'dark' : 'light'), [mode, change]);
-  const value = useMemo(() => ({ mode, c: palettes[mode], s: sheets[mode], setMode: change, toggle }), [mode, change, toggle]);
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  const changeMode = useCallback(next => { const m = ['light','dark','system'].includes(next) ? next : 'system'; setMode(m); write(THEME_KEY, m); }, []);
+  const changeLang = useCallback(next => { if (!LANGS.includes(next)) return; setLangState(next); write(LANG_KEY, next); }, []);
+  const resolved = mode === 'system' ? (system === 'light' ? 'light' : 'dark') : mode;
+  const rtl = lang === 'ar';
+  const value = useMemo(() => {
+    const t = (key, vars) => translate(lang, key, vars);
+    const msg = v => (typeof v === 'string' && v ? t(v.startsWith('notice.') || v.startsWith('err.') ? v : errorKey(v)) : '');
+    return { mode, resolved, setMode: changeMode, lang, setLang: changeLang, rtl, c: palettes[resolved], s: sheets[resolved + '|' + lang], t, msg, money: cents => money(cents, lang) };
+  }, [mode, resolved, changeMode, lang, changeLang, rtl]);
+  return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 }
 
 export function useTheme() {
-  const value = useContext(ThemeContext);
+  const value = useContext(SettingsContext);
   if (!value) throw new Error('ThemeProvider is missing');
   return value;
 }

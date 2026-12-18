@@ -1,6 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { useTheme } from './theme';
+
 export const T = ({children,style,...props}) => {const {s}=useTheme();return <Text {...props} style={[s.copy,s.rtl,style]}>{children}</Text>;};
 export const Heading = ({children}) => {const {s}=useTheme();return <T accessibilityRole="header" style={s.sectionTitle}>{children}</T>;};
 export function Button({ title, onPress, variant='primary', disabled, style, selected }) {
@@ -21,10 +22,9 @@ export function Picks({title, options, value, onSelect}) {
   </View></View>;
 }
 export function Notice({text,warning,onRetry}) {
-  const {s}=useTheme();
+  const {s,t}=useTheme();
   return text ? <View accessibilityLiveRegion="polite" style={warning?s.warning:s.error}>
     <T style={warning?s.warnText:s.alertText}>{text}</T>
-    {onRetry && <Button variant="secondary" title="جرّب تاني" onPress={onRetry}/>}</View> : null;
+    {onRetry && <Button variant="secondary" title={t('common.retry')} onPress={onRetry}/>}</View> : null;
 }
-export const Spinner = ({color}) => {const {c}=useTheme();return <ActivityIndicator accessibilityLabel="جارٍ التحميل" color={color||c.mint}/>;};
-export const cash = n => n == null ? '—' : new Intl.NumberFormat('ar-EG',{minimumFractionDigits:2,maximumFractionDigits:2}).format(n/100) + ' ج.م';
+export const Spinner = ({color}) => {const {c,t}=useTheme();return <ActivityIndicator accessibilityLabel={t('common.loading')} color={color||c.mint}/>;};
