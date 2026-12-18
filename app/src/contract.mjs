@@ -41,6 +41,8 @@ export function apiFor(cfg, fetcher = fetch) {
     createUser: (token, body) => request('/v1/admin/users',{token,body,method:'POST'}),
     resetUser: (token, id, password) => request('/v1/admin/users/'+encodeURIComponent(id)+'/password',{token,body:{password},method:'PUT'}),
     deactivateUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id)+'/deactivate',{token,method:'POST'}),
+    reactivateUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id)+'/reactivate',{token,method:'POST'}),
+    deleteUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id),{token,method:'DELETE'}),
     session: token => request('/v1/auth/session', { token }),
     logout: token => request('/v1/auth/logout', { method: 'POST', token }),
     accounts: token => request('/v1/accounts', { token }),
@@ -70,10 +72,14 @@ export function cairoDate(now = new Date()) {
 export function newest(rows) {
   return rows.slice().reverse().sort((a,b) => b.date.localeCompare(a.date) || b.timestamp.localeCompare(a.timestamp));
 }
+export const ROLE_LABELS = { owner:'مالك', member:'عضو', viewer:'قارئ' };
+
 export const ERROR_COPY = {
   PASSWORD_POLICY:'اختار كلمة سر قوية من ١٢ إلى ١٢٨ حرف. ممكن تستخدم عبارة طويلة سهلة تفتكرها.',
   INVALID_USER:'راجع اسم المستخدم والاسم الظاهر.', USERNAME_IN_USE:'اسم المستخدم موجود بالفعل.', USER_INACTIVE:'الحساب موقوف.',
   OWNER_REQUIRED:'إدارة المستخدمين للمالك فقط.', CANNOT_MANAGE_SELF:'مش ممكن توقف حسابك أو تعيد تعيين كلمة سره من هنا.',
+  ROLE_READ_ONLY:'حسابك للقراءة فقط. مش مسموح تسجّل أو تعدّل أي حاجة.', ROLE_CANNOT_VOID:'إلغاء الحركات للمالك فقط. تواصل مع المالك.',
+  USER_HAS_DATA:'الحساب ده له حركات أو أرصدة افتتاحية أو مصادر مسجّلة، فمش ممكن يتحذف. أوقفه بدل الحذف.',
   AUTH_REQUIRED: 'الجلسة انتهت. سجّل الدخول من جديد.', INVALID_LOGIN: 'اسم المستخدم أو كلمة السر غير صحيحة.',
   RATE_LIMITED: 'محاولات كثيرة. جرّب تاني بعد شوية.', OFFLINE: 'مش قادرين نوصل للسيرفر. اتأكد إنك على نفس الشبكة وجرب تاني.',
   TIMEOUT: 'السيرفر اتأخر في الرد. اتأكد من الشبكة وجرب تاني.', INSECURE: 'تسجيل الدخول على العنوان ده يحتاج HTTPS أو إعداد الشبكة المحلية.', ADDRESS: 'عنوان السيرفر غير صحيح.',

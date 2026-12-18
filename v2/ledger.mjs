@@ -61,11 +61,14 @@ export class PgLedger {
     if(!result.rowCount)throw fail(409,'USERNAME_IN_USE');
     return result.rows[0];
   }
-  async #audit(db,action,actor,target) {await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,happened_at) VALUES($1,$2,$3,$4)',[action,actor,target,new Date(this.clock())]);}
+  async #audit(db,action,actor,target) {
+    await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,actor_label,target_label,happened_at) VALUES($1,$2,$3,$4,$5,$6)',
+      [action,actor?.id??null,target?.id??null,actor?.label??null,target?.label??null,new Date(this.clock())]);
+  }
   #input(x,roleDefault='member') {
     const username=normalizeUsername(x?.username), name=typeof x?.name==='string'?x.name.trim():'';
     const role=x?.role??roleDefault;
-    if(!username||!name||[...name].length>80||/[\u0000-\u001f\u007f]/.test(name)||!['owner','member'].includes(role))throw fail(400,'INVALID_USER');
+    if(!username||!name||[...name].length>80||/[\u0000-\u001f\u007f]/.test(name)||!['owner','member','viewer'].includes(role))throw fail(400,'INVALID_USER');
     return {username,name,role};
   }
   async bootstrap(x) {
@@ -76,7 +79,7 @@ export class PgLedger {
     return tx(this.pool,async db=>{
       await authLock(db);await check(db);
       const user=await this.#create(db,username,name,hash,'owner');
-      await this.#audit(db,'bootstrap',user.id,user.id);
+      await this.#audit(db,'bootstrap',{id:user.id,label:user.name},{id:user.id,label:user.name});
       return user;
     });
   }
@@ -90,14 +93,14 @@ export class PgLedger {
     return tx(this.pool,async db=>{
       await authLock(db);const actor=await this.#owner(db,v);
       const user=await this.#create(db,username,name,hash,role);
-      await this.#audit(db,'create',actor.id,user.id);
+      await this.#audit(db,'create',{id:actor.id,label:actor.display_name},{id:user.id,label:user.name});
       return {ok:true,user};
     });
   }
   async #other(db,id,actor) {
     if(typeof id!=='string'||!(/^[0-9a-f]{24}$/.test(id)))throw fail(404,'NOT_FOUND');
     if(id===actor.id)throw fail(409,'CANNOT_MANAGE_SELF');
-    const user=(await db.query('SELECT id,username,active FROM users WHERE id=$1 AND username IS NOT NULL',[id])).rows[0];
+    const user=(await db.query('SELECT id,username,display_name,active FROM users WHERE id=$1 AND username IS NOT NULL',[id])).rows[0];
     if(!user)throw fail(404,'NOT_FOUND');
     return user;
   }
@@ -107,8 +110,33 @@ export class PgLedger {
       if(user.active){
         await db.query('UPDATE users SET active=false WHERE id=$1',[id]);
         await db.query('DELETE FROM sessions WHERE user_id=$1',[id]);
-        await this.#audit(db,'deactivate',actor.id,id);
+        await this.#audit(db,'deactivate',{id:actor.id,label:actor.display_name},{id:user.id,label:user.display_name});
       }
+      return {ok:true};
+    });
+  }
+  async reactivateUser(v,id) {
+    return tx(this.pool,async db=>{
+      await authLock(db);const actor=await this.#owner(db,v);const user=await this.#other(db,id,actor);
+      if(!user.active){
+        await db.query('UPDATE users SET active=true WHERE id=$1',[id]);
+        await this.#audit(db,'reactivate',{id:actor.id,label:actor.display_name},{id:user.id,label:user.display_name});
+      }
+      return {ok:true,user:{id:user.id,username:user.username,name:user.display_name,active:true}};
+    });
+  }
+  async deleteUser(v,id) {
+    return tx(this.pool,async db=>{
+      await authLock(db);const actor=await this.#owner(db,v);const user=await this.#other(db,id,actor);
+      // Ledger history is never deleted with an account. Any trace of it refuses the delete.
+      const held=(await db.query(`SELECT
+        (SELECT count(*) FROM transactions WHERE recorded_user_id=$1 OR voided_user_id=$1) AS tx,
+        (SELECT count(*) FROM account_opening_events WHERE actor_id=$1) AS openings,
+        (SELECT count(*) FROM source_admin_events WHERE actor_id=$1) AS sources`,[id])).rows[0];
+      if(+held.tx>0||+held.openings>0||+held.sources>0)throw fail(409,'USER_HAS_DATA');
+      await db.query('DELETE FROM login_counters WHERE bucket=$1',['username:'+user.username]);
+      await this.#audit(db,'delete',{id:actor.id,label:actor.display_name},{id:null,label:user.display_name+' ('+user.username+')'});
+      await db.query('DELETE FROM users WHERE id=$1',[id]);
       return {ok:true};
     });
   }
@@ -122,7 +150,7 @@ export class PgLedger {
       await db.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hash,id]);
       await db.query('DELETE FROM sessions WHERE user_id=$1',[id]);
       await db.query('DELETE FROM login_counters WHERE bucket=$1',['username:'+user.username]);
-      await this.#audit(db,'reset_password',admin.id,id);
+      await this.#audit(db,'reset_password',{id:admin.id,label:admin.display_name},{id:user.id,label:user.display_name});
       return {ok:true};
     });
   }
@@ -152,11 +180,14 @@ export class PgLedger {
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.voided_at IS NULL ORDER BY t.sequence_no`);
     return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts})),skipped:0};
   }
-  async #write(v,op) {
+  async #write(v,op,{ownerOnly=false}={}) {
     return tx(this.pool,async db=>{
       await writeLock(db);
       const u=await this.#auth(db,v);
       if(!this.writes)throw fail(503,'WRITES_DISABLED');
+      // Roles are enforced here, on the server, whatever the app shows.
+      if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
+      if(ownerOnly&&u.role!=='owner')throw fail(403,'ROLE_CANNOT_VOID');
       return op(db,u);
     });
   }
@@ -197,7 +228,7 @@ export class PgLedger {
       if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
       if(!(await db.query(`UPDATE transactions SET voided_user_id=$2,voided_by=$3,voided_at=$4 WHERE id=$1 AND voided_at IS NULL`,[id,u.id,u.display_name,new Date(this.clock())])).rowCount)throw fail(404,'NOT_FOUND');
       return {ok:true,id};
-    });
+    },{ownerOnly:true});
   }
   async receipt(v,id,index) {
     await this.session(v);

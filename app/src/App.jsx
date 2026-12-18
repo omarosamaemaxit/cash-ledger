@@ -105,13 +105,13 @@ function LedgerApp() {
       {!data && busy && <Spinner/>}
       {!data && !busy && !notice && <Button title="تحميل البيانات" onPress={refresh}/>}
       {data && <>
-        {page==='home' && <Home data={data} setPage={setPage}/>}
-        {page==='transactions' && <Transactions rows={data.rows} skipped={data.skipped} token={token} run={run} updated={updated}/>}
+        {page==='home' && <Home data={data} setPage={setPage} role={who?.role}/>}
+        {page==='transactions' && <Transactions rows={data.rows} skipped={data.skipped} token={token} run={run} updated={updated} role={who?.role}/>}
         {page==='opening' && <Opening accounts={data.accounts} token={token} run={run} updated={updated}/>}
         {page==='add' && <Add accounts={data.accounts} sources={data.sources} token={token} run={run} done={()=>{setPage('home');updated();}}/>}
       </>}
     </ScrollView>
-    <View style={s.tabs} accessibilityRole="tablist">{Object.entries(labels).filter(([id])=>id!=='users'||who?.role==='owner').map(([id,title])=><Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected:id===page }} onPress={()=>setPage(id)} style={[s.tab,id===page&&s.tabActive]}><T style={[s.tabText,id===page&&s.tabTextActive]}>{title}</T></Pressable>)}</View>
+    <View style={s.tabs} accessibilityRole="tablist">{Object.entries(labels).filter(([id])=> (id!=='users'||who?.role==='owner') && (who?.role!=='viewer'||(id!=='add'&&id!=='opening'))).map(([id,title])=><Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected:id===page }} onPress={()=>setPage(id)} style={[s.tab,id===page&&s.tabActive]}><T style={[s.tabText,id===page&&s.tabTextActive]}>{title}</T></Pressable>)}</View>
   </View>;
 }
 
@@ -160,11 +160,13 @@ function Row({row, onVoid, onReceipt}){
   </View>;
 }
 
-function Home({data,setPage}) {
+function Home({data,setPage,role}) {
   const {s}=useTheme();
+  const canWrite=role!=='viewer';
   return <>
     <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.heroMuted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب'}</T></View>
-    <View style={s.horizontal}><Button style={s.fill} title="إضافة حركة" onPress={()=>setPage('add')}/><Button style={s.fill} title="الأرصدة الافتتاحية" variant="secondary" onPress={()=>setPage('opening')}/></View>
+    {canWrite&&<View style={s.horizontal}><Button style={s.fill} title="إضافة حركة" onPress={()=>setPage('add')}/><Button style={s.fill} title="الأرصدة الافتتاحية" variant="secondary" onPress={()=>setPage('opening')}/></View>}
+    {!canWrite&&<Notice warning text="حسابك للقراءة فقط: تشوف الأرصدة والحركات من غير تعديل."/>}
     <Heading>الحسابات</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><View key={a.name||i} style={[s.card,s.account]}><T style={s.muted}>{a.name}</T><T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{cash(a.balance)}</T></View>)}</View>
     <View style={[s.horizontal,s.spread]}><Heading>آخر الحركات</Heading><Button title="كل الحركات" variant="secondary" onPress={()=>setPage('transactions')}/></View>
@@ -172,7 +174,7 @@ function Home({data,setPage}) {
   </>;
 }
 
-function Transactions({rows,skipped,token,run,updated}) {
+function Transactions({rows,skipped,token,run,updated,role}) {
   const {s}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   async function confirm(){
@@ -186,7 +188,7 @@ function Transactions({rows,skipped,token,run,updated}) {
     <Heading>الحركات</Heading>
     {Boolean(skipped)&&<Notice warning text={`في ${skipped} حركات ببيانات غير مكتملة ومش ظاهرة هنا.`}/>}
     {!rows.length&&<View style={s.card}><T style={s.muted}>لسه مفيش حركات مسجلة.</T></View>}
-    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onVoid={r.id ? x=>{setError('');setChoice(x);} : undefined} onReceipt={x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onVoid={role==='owner'&&r.id ? x=>{setError('');setChoice(x);} : undefined} onReceipt={x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {rows.length>count&&<Button title="عرض المزيد" variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>تأكيد إلغاء الحركة</Heading>

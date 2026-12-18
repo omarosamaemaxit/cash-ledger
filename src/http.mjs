@@ -37,7 +37,7 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
     if (demoOrigin && req.headers.origin === demoOrigin) {
       res.setHeader('access-control-allow-origin', demoOrigin);
       res.setHeader('access-control-allow-headers', 'authorization, content-type');
-      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     }
     const path = req.url?.split('?')[0];
@@ -60,12 +60,15 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 201, await ledger.createUser(token, await readJSON(req, 4096)));
       }
-      const management = /^\/v1\/admin\/users\/([^/]+)\/(deactivate|password)$/.exec(path ?? '');
+      const management = /^\/v1\/admin\/users\/([^/]+)\/(deactivate|reactivate|password)$/.exec(path ?? '');
       if (management && management[2] === 'deactivate' && method === 'POST') return send(res, 200, await ledger.deactivateUser(token, management[1]));
+      if (management && management[2] === 'reactivate' && method === 'POST') return send(res, 200, await ledger.reactivateUser(token, management[1]));
       if (management && management[2] === 'password' && method === 'PUT') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 200, await ledger.resetUser(token, management[1], await readJSON(req, 4096)));
       }
+      const removal = /^\/v1\/admin\/users\/([^/]+)$/.exec(path ?? '');
+      if (removal && method === 'DELETE') return send(res, 200, await ledger.deleteUser(token, removal[1]));
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
       if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));
       if (method === 'GET' && path === '/v1/accounts') return send(res, 200, await ledger.accounts(token));
