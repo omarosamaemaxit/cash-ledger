@@ -1,6 +1,3 @@
-export const FALLBACK_USERS = Object.freeze([
-  { id: 'ahmed', name: 'أحمد' }, { id: 'omar', name: 'عمر' }, { id: 'member3', name: 'المستخدم الثالث' },
-]);
 export const DEFAULT_BASE = 'https://cash.it.nds-technology.com';
 export const MAX_CENTS = 999999999999;
 
@@ -19,7 +16,7 @@ export function baseConfig(raw = DEFAULT_BASE, allowHttp = false) {
 }
 export function apiFor(cfg, fetcher = fetch) {
   async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {
-    if (!cfg.allowed && (token || (path === '/v1/auth/login' || path === '/v1/auth/activate'))) throw new APIError('INSECURE');
+    if (!cfg.allowed && (token || path === '/v1/auth/login')) throw new APIError('INSECURE');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
     let res;
@@ -38,14 +35,12 @@ export function apiFor(cfg, fetcher = fetch) {
       throw new APIError(error.name === 'AbortError' ? 'TIMEOUT' : 'OFFLINE');
     } finally { clearTimeout(timer); }
   }
-  async function authOptions() {
-    try { return await request('/v1/auth/options'); }
-    catch (e) { if (e.status === 404) return { users:FALLBACK_USERS }; throw e; }
-  }
-  return { request, authOptions,
-    options: async () => (await authOptions()).users,
-    activate: (account, code, pin) => request('/v1/auth/activate', { method: 'POST', body: { account, code, pin } }),
-    login: (account, pin) => request('/v1/auth/login', { method: 'POST', body: { account, pin } }),
+  return { request,
+    login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
+    users: token => request('/v1/admin/users',{token}),
+    createUser: (token, body) => request('/v1/admin/users',{token,body,method:'POST'}),
+    resetUser: (token, id, password) => request('/v1/admin/users/'+encodeURIComponent(id)+'/password',{token,body:{password},method:'PUT'}),
+    deactivateUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id)+'/deactivate',{token,method:'POST'}),
     session: token => request('/v1/auth/session', { token }),
     logout: token => request('/v1/auth/logout', { method: 'POST', token }),
     accounts: token => request('/v1/accounts', { token }),
@@ -76,16 +71,18 @@ export function newest(rows) {
   return rows.slice().reverse().sort((a,b) => b.date.localeCompare(a.date) || b.timestamp.localeCompare(a.timestamp));
 }
 export const ERROR_COPY = {
-  INVALID_ENROLLMENT: 'كود التفعيل مش صحيح أو صلاحيته انتهت.', PIN_POLICY: 'اختار رمز من ٨ إلى ١٢ رقم، من غير تكرار أو تسلسل.',
-  AUTH_REQUIRED: 'الجلسة انتهت. سجّل الدخول من جديد.', INVALID_LOGIN: 'الحساب أو رمز الدخول غير صحيح.',
+  PASSWORD_POLICY:'اختار كلمة سر قوية من ١٢ إلى ١٢٨ حرف. ممكن تستخدم عبارة طويلة سهلة تفتكرها.',
+  INVALID_USER:'راجع اسم المستخدم والاسم الظاهر.', USERNAME_IN_USE:'اسم المستخدم موجود بالفعل.', USER_INACTIVE:'الحساب موقوف.',
+  OWNER_REQUIRED:'إدارة المستخدمين للمالك فقط.', CANNOT_MANAGE_SELF:'مش ممكن توقف حسابك أو تعيد تعيين كلمة سره من هنا.',
+  AUTH_REQUIRED: 'الجلسة انتهت. سجّل الدخول من جديد.', INVALID_LOGIN: 'اسم المستخدم أو كلمة السر غير صحيحة.',
   RATE_LIMITED: 'محاولات كثيرة. جرّب تاني بعد شوية.', OFFLINE: 'مش قادرين نوصل للسيرفر. اتأكد إنك على نفس الشبكة وجرب تاني.',
   TIMEOUT: 'السيرفر اتأخر في الرد. اتأكد من الشبكة وجرب تاني.', INSECURE: 'تسجيل الدخول على العنوان ده يحتاج HTTPS أو إعداد الشبكة المحلية.', ADDRESS: 'عنوان السيرفر غير صحيح.',
-  WRITES_DISABLED: 'السيرفر للقراءة فقط حالياً. بياناتك ما اتغيرتش.', WRITE_REVIEW_REQUIRED: 'الكتابة متوقفة لحين مراجعة آخر عملية على الشيت.', BUSY: 'السيرفر مشغول. جرّب تاني بعد لحظات.',
+  WRITES_DISABLED: 'السيرفر للقراءة فقط حالياً. بياناتك ما اتغيرتش.', BUSY: 'السيرفر مشغول. جرّب تاني بعد لحظات.',
   INVALID_ACCOUNT_OR_SOURCE: 'اختار حساب ومصدر من القائمة.', INVALID_TRANSACTION: 'راجع تاريخ الحركة والمبلغ والبيانات المطلوبة.',
   INVALID_IMAGE: 'الإيصال لازم يكون صورة JPEG بحجم لا يزيد عن ٤ ميجا.', BODY_TOO_LARGE: 'حجم الإيصالات أكبر من المسموح.',
   INVALID_TRANSACTION_ID: 'معرّف الحركة غير صالح.', ID_IN_USE: 'معرّف الحركة مستخدم. راجع قائمة الحركات قبل إعادة المحاولة.',
   NOT_FOUND: 'العنصر غير موجود أو لم يعد متاحاً.', AMOUNT_INVALID: 'المبلغ لازم يكون صحيح وبحد أقصى رقمين بعد العلامة.', ACCOUNT_UNKNOWN: 'الحساب غير موجود.',
   RECEIPT_STORAGE_ERROR: 'تعذّر تحميل الإيصال من السيرفر.',
-  GOOGLE_ERROR: 'تعذّر الوصول لبيانات الشيت. جرّب تاني.', INTERNAL_ERROR: 'حصل خطأ في السيرفر. جرّب تاني.', REQUEST_ERROR: 'العملية لم تكتمل. جرّب تاني.',
+  INTERNAL_ERROR: 'حصل خطأ في السيرفر. جرّب تاني.', REQUEST_ERROR: 'العملية لم تكتمل. جرّب تاني.',
 };
 export const errorText = error => ERROR_COPY[error?.code] ?? ERROR_COPY.REQUEST_ERROR;

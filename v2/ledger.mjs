@@ -1,88 +1,140 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../src/state.mjs';
-import { cents, pinHash } from '../src/ledger-primitives.mjs';
+import { cents } from '../src/ledger-primitives.mjs';
 import { accountRows, authLock, digest, safeInteger, totalOf, tx, writeLock } from './db.mjs';
-import { isJpeg, pinPolicy, txId, userId, validateAdd } from './format.mjs';
+import { isJpeg, txId, validateAdd } from './format.mjs';
+import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs';
 
 const HEX = /^[0-9a-f]{64}$/;
 const same = (a,b) => typeof a==='string'&&typeof b==='string'&&HEX.test(a)&&HEX.test(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const fail = (status,code) => new ApiError(status,code);
 function tokenParts(v) {
-  if(typeof v!=='string'||v.length>77)return [];
-  const [u,s,extra]=v.split('.');return extra===undefined&&userId(u)&&HEX.test(s||'')?[u,s]:[];
+  if(typeof v!=='string'||v.length>89)return [];
+  const [u,s,extra]=v.split('.');return extra===undefined&&/^[a-z0-9]{1,24}$/.test(u||'')&&HEX.test(s||'')?[u,s]:[];
 }
 const windowMs=900_000, sessionMs=28_800_000;
 const tokenFor = async (db,user,now) => {
   const secret=randomBytes(32).toString('hex'), until=new Date(now+sessionMs);
   await db.query(`INSERT INTO sessions(user_id,token_hash,expires_at) VALUES($1,$2,$3)
     ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`,[user.id,digest(secret),until]);
-  return {ok:true,token:`${user.id}.${secret}`,name:user.display_name,role:user.role,expiresAt:until.toISOString()};
+  return {ok:true,token:`${user.id}.${secret}`,name:user.display_name,username:user.username,role:user.role,expiresAt:until.toISOString()};
 };
 
 export class PgLedger {
-  constructor({pool,receipts,pepper,writes=true,clock=Date.now}) {Object.assign(this,{pool,receipts,pepper,writes,clock});}
+  constructor({pool,receipts,writes=true,clock=Date.now}) {Object.assign(this,{pool,receipts,writes,clock});}
   async ready() {await this.pool.query('SELECT 1 FROM schema_migrations LIMIT 1');}
-  async options() {return (await this.pool.query('SELECT id, login_label AS name FROM users ORDER BY display_order')).rows;}
-  async #attempt(account,action) {
-    const result=await tx(this.pool,async db=>{
+  async login(raw,password) {
+    const username=normalizeUsername(raw);
+    const attempt=await tx(this.pool,async db=>{
       await authLock(db);
-      const now=this.clock(), id=userId(account) ? account : '';
-      const candidate=id ? (await db.query('SELECT * FROM users WHERE id=$1',[id])).rows[0] : null;
-      const keys=['global','user:'+(candidate?.id||'unknown')], limits=[24,6];
-      const prior=new Map((await db.query('SELECT bucket,attempts,until_at FROM login_counters WHERE bucket=ANY($1::text[])',[keys])).rows.map(r=>[r.bucket,r]));
-      const current=keys.map(k=>{const p=prior.get(k);return p&&+p.until_at>now?p:{attempts:0,until_at:new Date(now+windowMs)};});
-      const blocked=current.filter((r,i)=>r.attempts>=limits[i]);
-      if(blocked.length){const e=fail(429,'RATE_LIMITED');e.retryAfter=Math.ceil((Math.max(...blocked.map(x=>+x.until_at))-now)/1000);return e;}
-      for(let i=0;i<keys.length;i++)await db.query(`INSERT INTO login_counters(bucket,attempts,until_at) VALUES($1,$2,$3)
-        ON CONFLICT(bucket) DO UPDATE SET attempts=excluded.attempts,until_at=excluded.until_at`,[keys[i],current[i].attempts+1,current[i].until_at]);
-      const r=await action(db,candidate,now);
-      if(!(r instanceof ApiError))await db.query('DELETE FROM login_counters WHERE bucket=$1',[keys[1]]);
-      return r; // Rejected auth attempts must commit their counters, then return the error.
+      const now=this.clock();
+      const u=username?(await db.query('SELECT * FROM users WHERE username=$1',[username])).rows[0]:null;
+      // Known usernames get a durable counter. Invalid names share one bounded bucket; no usernames are logged.
+      const bucket='username:'+(u?.username??'_unknown');
+      const prev=(await db.query('SELECT attempts,until_at FROM login_counters WHERE bucket=$1',[bucket])).rows[0];
+      const count=prev&&+prev.until_at>now?prev:{attempts:0,until_at:new Date(now+windowMs)};
+      if(count.attempts>=6){const e=fail(429,'RATE_LIMITED');e.retryAfter=Math.ceil((+count.until_at-now)/1000);throw e;}
+      await db.query(`INSERT INTO login_counters(bucket,attempts,until_at) VALUES($1,$2,$3)
+        ON CONFLICT(bucket) DO UPDATE SET attempts=excluded.attempts,until_at=excluded.until_at`,[bucket,count.attempts+1,count.until_at]);
+      return {u,bucket};
     });
-    if(result instanceof ApiError)throw result;
-    return result;
-  }
-  login(account,pin) {
-    return this.#attempt(account,async(db,u,now)=>{
-      if(!u?.active||!u.pin_hash||typeof pin!=='string'||!/^\d{8,12}$/.test(pin)||!same(pinHash(u.id,pin,u.pin_salt,this.pepper),u.pin_hash))return fail(401,'INVALID_LOGIN');
-      return tokenFor(db,u,now);
-    });
-  }
-  activate(account,code,pin) {
-    return this.#attempt(account,async(db,u,now)=>{
-      if(!u?.active||u.pin_hash||typeof code!=='string'||!(/^[a-f0-9]{32}$/i.test(code)))return fail(401,'INVALID_ENROLLMENT');
-      const row=(await db.query('SELECT code_hash,expires_at FROM enrollment WHERE user_id=$1',[u.id])).rows[0];
-      if(!row||+row.expires_at<=now||!same(digest(code.toLowerCase()),row.code_hash))return fail(401,'INVALID_ENROLLMENT');
-      if(!pinPolicy(pin))return fail(400,'PIN_POLICY');
-      const salt=randomBytes(32).toString('hex'), hash=pinHash(u.id,pin,salt,this.pepper);
-      await db.query('UPDATE users SET pin_hash=$1,pin_salt=$2 WHERE id=$3',[hash,salt,u.id]);
-      await db.query('DELETE FROM enrollment WHERE user_id=$1',[u.id]);
-      return tokenFor(db,u,now);
-    });
-  }
-  async issue(account) {
-    if(!userId(account))throw fail(400,'UNKNOWN_USER');
+    const {u,bucket}=attempt;
+    if(!(await verifyPassword(password,u?.active?u.password_hash:null))||!u?.active)throw fail(401,'INVALID_LOGIN');
     return tx(this.pool,async db=>{
       await authLock(db);
-      const u=(await db.query('SELECT id,active,pin_hash FROM users WHERE id=$1',[account])).rows[0];
-      if(!u?.active)throw fail(404,'UNKNOWN_USER');
-      if(u.pin_hash)throw fail(409,'ALREADY_ENROLLED');
-      const code=randomBytes(16).toString('hex'), expires=new Date(this.clock()+30*60_000);
-      await db.query(`INSERT INTO enrollment(user_id,code_hash,expires_at) VALUES($1,$2,$3)
-       ON CONFLICT(user_id) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at`,[account,digest(code),expires]);
-      await db.query('DELETE FROM login_counters WHERE bucket=$1',['user:'+account]);
-      return {code,expiresAt:expires.toISOString()};
+      const current=(await db.query('SELECT * FROM users WHERE id=$1 AND active',[u.id])).rows[0];
+      if(!current||current.password_hash!==u.password_hash)throw fail(401,'INVALID_LOGIN');
+      await db.query('DELETE FROM login_counters WHERE bucket=$1',[bucket]);
+      return tokenFor(db,current,this.clock());
+    });
+  }
+  async #owner(db,v) {
+    const actor=await this.#auth(db,v);
+    if(actor.role!=='owner')throw fail(403,'OWNER_REQUIRED');
+    return actor;
+  }
+  async #create(db,username,name,hash,role) {
+    const id=randomBytes(12).toString('hex');
+    const result=await db.query(`INSERT INTO users(id,username,display_name,password_hash,role,active,display_order)
+      SELECT $1,$2,$3,$4,$5,true,COALESCE(max(display_order),0)+1 FROM users ON CONFLICT(username) DO NOTHING
+      RETURNING id,username,display_name AS name,role,active`,[id,username,name,hash,role]);
+    if(!result.rowCount)throw fail(409,'USERNAME_IN_USE');
+    return result.rows[0];
+  }
+  async #audit(db,action,actor,target) {await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,happened_at) VALUES($1,$2,$3,$4)',[action,actor,target,new Date(this.clock())]);}
+  #input(x,roleDefault='member') {
+    const username=normalizeUsername(x?.username), name=typeof x?.name==='string'?x.name.trim():'';
+    const role=x?.role??roleDefault;
+    if(!username||!name||[...name].length>80||/[\u0000-\u001f\u007f]/.test(name)||!['owner','member'].includes(role))throw fail(400,'INVALID_USER');
+    return {username,name,role};
+  }
+  async bootstrap(x) {
+    const {username,name}=this.#input({...x,role:'owner'});
+    const check=async db=>{if((await db.query("SELECT 1 FROM users WHERE active AND role='owner' AND username IS NOT NULL LIMIT 1")).rowCount)throw fail(409,'OWNER_ALREADY_EXISTS');};
+    await check(this.pool);
+    const hash=await hashPassword(x.password,username);
+    return tx(this.pool,async db=>{
+      await authLock(db);await check(db);
+      const user=await this.#create(db,username,name,hash,'owner');
+      await this.#audit(db,'bootstrap',user.id,user.id);
+      return user;
+    });
+  }
+  async users(v) {
+    await this.#owner(this.pool,v);
+    return {users:(await this.pool.query('SELECT id,username,display_name AS name,role,active FROM users WHERE username IS NOT NULL ORDER BY display_order')).rows};
+  }
+  async createUser(v,x) {
+    await this.#owner(this.pool,v);
+    const {username,name,role}=this.#input(x), hash=await hashPassword(x.password,username);
+    return tx(this.pool,async db=>{
+      await authLock(db);const actor=await this.#owner(db,v);
+      const user=await this.#create(db,username,name,hash,role);
+      await this.#audit(db,'create',actor.id,user.id);
+      return {ok:true,user};
+    });
+  }
+  async #other(db,id,actor) {
+    if(typeof id!=='string'||!(/^[0-9a-f]{24}$/.test(id)))throw fail(404,'NOT_FOUND');
+    if(id===actor.id)throw fail(409,'CANNOT_MANAGE_SELF');
+    const user=(await db.query('SELECT id,username,active FROM users WHERE id=$1 AND username IS NOT NULL',[id])).rows[0];
+    if(!user)throw fail(404,'NOT_FOUND');
+    return user;
+  }
+  async deactivateUser(v,id) {
+    return tx(this.pool,async db=>{
+      await authLock(db);const actor=await this.#owner(db,v);const user=await this.#other(db,id,actor);
+      if(user.active){
+        await db.query('UPDATE users SET active=false WHERE id=$1',[id]);
+        await db.query('DELETE FROM sessions WHERE user_id=$1',[id]);
+        await this.#audit(db,'deactivate',actor.id,id);
+      }
+      return {ok:true};
+    });
+  }
+  async resetUser(v,id,x) {
+    const actor=await this.#owner(this.pool,v), target=await this.#other(this.pool,id,actor);
+    if(!target.active)throw fail(409,'USER_INACTIVE');
+    const hash=await hashPassword(x?.password,target.username);
+    return tx(this.pool,async db=>{
+      await authLock(db);const admin=await this.#owner(db,v), user=await this.#other(db,id,admin);
+      if(!user.active)throw fail(409,'USER_INACTIVE');
+      await db.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hash,id]);
+      await db.query('DELETE FROM sessions WHERE user_id=$1',[id]);
+      await db.query('DELETE FROM login_counters WHERE bucket=$1',['username:'+user.username]);
+      await this.#audit(db,'reset_password',admin.id,id);
+      return {ok:true};
     });
   }
   async #auth(db,v) {
     const [id,secret]=tokenParts(v);
     if(!id)throw fail(401,'AUTH_REQUIRED');
-    const u=(await db.query(`SELECT u.id,u.display_name,u.role,s.expires_at,s.token_hash FROM users u
-      JOIN sessions s ON s.user_id=u.id WHERE u.active AND u.pin_hash IS NOT NULL AND u.id=$1 AND s.expires_at>$2`,[id,new Date(this.clock())])).rows[0];
+    const u=(await db.query(`SELECT u.id,u.display_name,u.username,u.role,s.expires_at,s.token_hash FROM users u
+      JOIN sessions s ON s.user_id=u.id WHERE u.active AND u.password_hash IS NOT NULL AND u.id=$1 AND s.expires_at>$2`,[id,new Date(this.clock())])).rows[0];
     if(!u||!same(digest(secret),u.token_hash))throw fail(401,'AUTH_REQUIRED');
     return u;
   }
-  async session(v) {const u=await this.#auth(this.pool,v);return {name:u.display_name,role:u.role,expiresAt:u.expires_at.toISOString()};}
+  async session(v) {const u=await this.#auth(this.pool,v);return {name:u.display_name,username:u.username,role:u.role,expiresAt:u.expires_at.toISOString()};}
   async logout(v) {
     const [id,secret]=tokenParts(v);
     if(id)await this.pool.query('DELETE FROM sessions WHERE user_id=$1 AND token_hash=$2',[id,digest(secret)]);
@@ -126,14 +178,17 @@ export class PgLedger {
     });
   }
   async setOpening(v,x) {
-    return this.#write(v,async db=>{
+    return this.#write(v,async (db,u)=>{
       const name=typeof x?.account==='string'?x.account.trim():'';
       if(!name)throw fail(400,'ACCOUNT_UNKNOWN');
       const amount=x?.amount;
       const n=typeof amount==='number'?amount:typeof amount==='string'&&amount.trim()?Number(amount.replace(/,/g,'')):NaN;
       const value=cents(n);
       if(value===null||n<0)throw fail(400,'AMOUNT_INVALID');
-      if(!(await db.query('UPDATE accounts SET opening_cents=$1 WHERE name=$2',[value,name])).rowCount)throw fail(400,'ACCOUNT_UNKNOWN');
+      const before=(await db.query('SELECT id,opening_cents FROM accounts WHERE name=$1',[name])).rows[0];
+      if(!before)throw fail(400,'ACCOUNT_UNKNOWN');
+      await db.query('UPDATE accounts SET opening_cents=$1 WHERE id=$2',[value,before.id]);
+      await db.query('INSERT INTO account_opening_events(account_id,previous_cents,new_cents,actor_id,happened_at) VALUES($1,$2,$3,$4,$5)',[before.id,before.opening_cents,value,u.id,new Date(this.clock())]);
       return {ok:true,account:name,opening:value/100};
     });
   }

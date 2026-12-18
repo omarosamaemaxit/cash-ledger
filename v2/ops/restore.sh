@@ -12,5 +12,10 @@ mkdir -p -- "$receipts"
 (cd "$source_dir" && sha256sum -c SHA256SUMS)
 tar --no-same-owner --no-same-permissions -xzf "$source_dir/receipts-$stamp.tar.gz" -C "$receipts"
 pg_restore --no-password --no-owner --no-acl --exit-on-error --single-transaction --dbname="$PGDATABASE" "$source_dir/ledger-$stamp.dump"
-psql -X -v ON_ERROR_STOP=1 -c 'TRUNCATE ledger.sessions, ledger.enrollment, ledger.login_counters'
+psql -X -v ON_ERROR_STOP=1 <<'SQL'
+TRUNCATE ledger.sessions, ledger.login_counters;
+DO $$ BEGIN
+  IF to_regclass('ledger.enrollment') IS NOT NULL THEN EXECUTE 'TRUNCATE ledger.enrollment'; END IF;
+END $$;
+SQL
 echo "Restored $stamp; all users must sign in again."

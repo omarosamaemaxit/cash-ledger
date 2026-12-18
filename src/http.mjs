@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { createServer as createTLS } from 'node:https';
 import { ApiError } from './state.mjs';
-import { LOGIN_OPTIONS } from './ledger-primitives.mjs';
 import { LoginGuard } from './login-guard.mjs';
 
 const MEG = 1024 * 1024;
@@ -49,14 +48,23 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
         try { await ledger.ready(); } catch { throw new ApiError(503, 'NOT_READY'); }
         return send(res, 200, { ok: true, store: 'postgres' });
       }
-      if (method === 'GET' && path === '/v1/auth/options') return send(res, 200, { users: ledger.options ? await ledger.options() : LOGIN_OPTIONS, ...(ledger.activate ? { activation: true } : {}) });
-      if (method === 'POST' && (path === '/v1/auth/login' || (path === '/v1/auth/activate' && ledger.activate))) {
+      if (method === 'POST' && path === '/v1/auth/login') {
         const source = loginGuard.before(req);
         try {
-          const { account, pin, code } = await readJSON(req, 4096);
-          const result = path.endsWith('/activate') ? await ledger.activate(account, code, pin) : await ledger.login(account, pin);
-          return send(res, 200, result);
+          const { username, password } = await readJSON(req, 4096);
+          return send(res, 200, await ledger.login(username, password));
         } catch (e) { loginGuard.failure(source, e); throw e; }
+      }
+      if (method === 'GET' && path === '/v1/admin/users') return send(res, 200, await ledger.users(token));
+      if (method === 'POST' && path === '/v1/admin/users') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 201, await ledger.createUser(token, await readJSON(req, 4096)));
+      }
+      const management = /^\/v1\/admin\/users\/([^/]+)\/(deactivate|password)$/.exec(path ?? '');
+      if (management && management[2] === 'deactivate' && method === 'POST') return send(res, 200, await ledger.deactivateUser(token, management[1]));
+      if (management && management[2] === 'password' && method === 'PUT') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.resetUser(token, management[1], await readJSON(req, 4096)));
       }
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
       if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));

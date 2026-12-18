@@ -10,7 +10,7 @@ test('configure LAN opt-in and reject HTTP credentials outside local networks',a
   assert.equal(baseConfig('https://ledger.example').allowed,true);
   assert.equal(baseConfig('http://ledger.example').allowed,false);
   assert.throws(()=>baseConfig('https://user:pass@ledger.example'),APIError);
-  await assert.rejects(apiFor(baseConfig('http://ledger.example'),()=>{throw new Error('unexpected request');}).login('omar','86420975'),{code:'INSECURE'});
+  await assert.rejects(apiFor(baseConfig('http://ledger.example'),()=>{throw new Error('unexpected request');}).login('omar','fixture-password'),{code:'INSECURE'});
 });
 test('amount parsing uses integer cents and accepts Arabic numerals',()=>{
   assert.equal(parseCents('١٬٢٥٠٫٢٠'),125020);
@@ -23,11 +23,11 @@ test('amount parsing uses integer cents and accepts Arabic numerals',()=>{
 test('the date rolls over in Cairo rather than UTC',()=>{
   assert.equal(cairoDate(new Date('2026-12-17T23:00:00Z')),'2026-12-18');
 });
-test('login options fall back only on missing route while API 401 remains actionable',async()=>{
-  const a=apiFor(baseConfig(),()=>json({code:'NOT_FOUND'},404));
-  assert.equal((await a.options())[1].id,'omar');
-  const b=apiFor(baseConfig(),()=>json({code:'AUTH_REQUIRED'},401));
-  await assert.rejects(b.session('fake-session'),{code:'AUTH_REQUIRED'});
+test('auth sends username/password only and preserves API errors',async()=>{
+  const a=apiFor(baseConfig(),async(url,o)=>{
+    assert.match(url,/\/v1\/auth\/login$/);assert.deepEqual(JSON.parse(o.body),{username:'omar',password:'fixture-password'});return json({code:'INVALID_LOGIN'},401);
+  });
+  await assert.rejects(a.login('omar','fixture-password'),{code:'INVALID_LOGIN'});
 });
 test('closing a transaction and opening balances use the backend contract',async()=>{
   const calls=[];
@@ -37,11 +37,8 @@ test('closing a transaction and opening balances use the backend contract',async
   assert.deepEqual(calls,[['https://cash.it.nds-technology.com/v1/accounts/opening-balance','PUT','Bearer fake-token','{"account":"Cash","amount":1.23}'],['https://cash.it.nds-technology.com/v1/transactions/tx-id/void','POST','Bearer fake-token',undefined]]);
 });
 
-test('v2 can enrol without changing the normal options or login contract',async()=>{
-  const calls=[]; const a=apiFor(baseConfig(),async(url,o)=>{calls.push({url,body:o.body});return json(url.endsWith('/options')?{users:[{id:'omar',name:'عمر'}],activation:true}:{ok:true});});
-  assert.equal((await a.authOptions()).activation,true); assert.equal((await a.options())[0].id,'omar');
-  await a.activate('omar','fixture-code','fixture-pin');
-  assert.match(calls.at(-1).url,/\/v1\/auth\/activate$/);
-  assert.equal(JSON.parse(calls.at(-1).body).code,'fixture-code');
-  await assert.rejects(apiFor(baseConfig('http://172.16.10.1:6100',false)).activate('omar','fixture-code','fixture-pin'),{code:'INSECURE'});
+test('owner-management calls send bearer and expected verbs and endpoints',async()=>{
+  const calls=[];const a=apiFor(baseConfig(),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization]);return json({ok:true});});
+  await a.users('fixture');await a.createUser('fixture',{username:'member'});await a.resetUser('fixture','one','fixture-password');await a.deactivateUser('fixture','one');
+  assert.deepEqual(calls,[['/v1/admin/users','GET','Bearer fixture'],['/v1/admin/users','POST','Bearer fixture'],['/v1/admin/users/one/password','PUT','Bearer fixture'],['/v1/admin/users/one/deactivate','POST','Bearer fixture']]);
 });

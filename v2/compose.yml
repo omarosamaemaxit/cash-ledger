@@ -36,7 +36,6 @@ services:
         condition: service_healthy
     environment:
       <<: *pg
-      AUTH_PEPPER: ${V2_AUTH_PEPPER:?Set a new V2_AUTH_PEPPER}
       ENABLE_WRITES: ${V2_ENABLE_WRITES:-false}
       TRUSTED_PROXY_IPS: ${V2_TRUSTED_PROXY_IPS:-}
       PORT: "6100"

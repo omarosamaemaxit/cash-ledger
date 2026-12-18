@@ -8,18 +8,26 @@ import * as Picker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { APIError, apiFor, baseConfig, cairoDate, DEFAULT_BASE, errorText, latin, newest, parseCents } from './contract.mjs';
 import { c, s } from './theme';
+import Users from './Users';
 import { Button, cash, Field, Heading, Notice, Picks, Spinner, T } from './ui';
 
-const key = 'cashLedger.apiSession.v1';
+const key = 'cashLedger.biometricSession.v3', marker = 'cashLedger.biometricMarker.v3';
 const webDemo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_WEB_DEMO === 'true';
 const native = Platform.OS !== 'web';
 let cfg, api;
 try { cfg = baseConfig(process.env.EXPO_PUBLIC_API_URL || DEFAULT_BASE, process.env.EXPO_PUBLIC_ALLOW_INSECURE_HTTP === 'true'); api = apiFor(cfg); } catch {}
-const labels = { home:'الرئيسية', add:'حركة جديدة', transactions:'الحركات', opening:'الأرصدة الافتتاحية' };
+const labels = { home:'الرئيسية', add:'حركة جديدة', transactions:'الحركات', opening:'الأرصدة الافتتاحية', users:'المستخدمون' };
 const privateNotice = 'الاتصال بدون HTTPS. استخدمه على شبكتك الخاصة فقط.';
 const kindLabel = kind => kind === 'in' ? 'وارد' : 'مصروف';
-const removeToken = () => native ? Store.deleteItemAsync(key) : Promise.resolve();
-const storeToken = token => native ? Store.setItemAsync(key,JSON.stringify({base:cfg.url,token})) : Promise.resolve();
+const secure = { requireAuthentication:true, authenticationPrompt:'استخدم بصمتك لفتح دفتر الخزنة.' };
+const canUnlock = () => {try{return native && Store.canUseBiometricAuthentication();}catch{return false;}};
+async function removeToken() {
+  if(native){await Store.deleteItemAsync(marker);await Store.deleteItemAsync(key);}
+}
+async function storeToken(token) {
+  await Store.setItemAsync(key,JSON.stringify({base:cfg.url,token}),secure);
+  await Store.setItemAsync(marker,cfg.url);
+}
 
 export default function App() {
   return <SafeAreaProvider><SafeAreaView style={s.base} edges={['top','bottom','left','right']}><StatusBar style="light"/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
@@ -27,34 +35,42 @@ export default function App() {
 
 function LedgerApp() {
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
-  const [boot,setBoot]=useState(native && Boolean(api?.session) && cfg.allowed), [bootError,setBootError]=useState(''), [hint,setHint]=useState('');
+  const [boot,setBoot]=useState(native&&Boolean(cfg?.allowed)), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
   const live = useRef(true), epoch = useRef(0);
   const logoutWhenExpired=useCallback(async()=>{
     epoch.current++;
-    setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('الجلسة انتهت. سجّل الدخول من جديد.');
+    setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setSavedUnlock(false);setHint('الجلسة انتهت. سجّل الدخول من جديد.');
     await removeToken().catch(()=>{});
   },[]);
-  const restore=useCallback(async()=>{
-    if (!native || !cfg?.allowed) return;
-    setBoot(true);setBootError('');
-    try {
-      const saved=JSON.parse((await Store.getItemAsync(key)) || 'null');
-      if (!saved) return;
-      if (saved.base!==cfg.url || !saved.token) {await removeToken();return;}
-      const u=await api.session(saved.token);
-      if (live.current) {setWho(u);setToken(saved.token);}
-    } catch(e) { if(e.code==='AUTH_REQUIRED') await logoutWhenExpired(); else if (live.current) setBootError(errorText(e)); }
-    finally {if(live.current)setBoot(false);}
-  },[logoutWhenExpired]);
-  useEffect(()=>{live.current=true;restore();return()=>{live.current=false;}},[restore]);
-  async function signedIn(info) { await storeToken(info.token); epoch.current++;setWho(info);setToken(info.token);setHint('');setPage('home'); }
+  useEffect(()=>{
+    live.current=true;
+    if(native&&cfg?.allowed){void (async()=>{
+      try{setSavedUnlock(canUnlock()&&(await Store.getItemAsync(marker))===cfg.url);}catch{}
+      finally{if(live.current)setBoot(false);}
+    })();}
+    return()=>{live.current=false;};
+  },[]);
+  async function restore() {
+    let saved;
+    try {saved=JSON.parse((await Store.getItemAsync(key,secure))||'null');}
+    catch {throw new APIError('UNLOCK_FAILED');}
+    if (!saved || saved.base!==cfg.url || !saved.token){await removeToken().catch(()=>{});setSavedUnlock(false);throw new APIError('UNLOCK_FAILED');}
+    try {const u=await api.session(saved.token);epoch.current++;setWho(u);setToken(saved.token);setHint('');setPage('home');}
+    catch(e){if(e.code==='AUTH_REQUIRED')await logoutWhenExpired();throw e;}
+  }
+  async function signedIn(info,save) {
+    setHint('');setSavedUnlock(false);
+    try {await removeToken();if(save&&canUnlock()){await storeToken(info.token);setSavedUnlock(true);}}
+    catch {setHint('تم تسجيل الدخول. تعذّر تفعيل فتح التطبيق بالبصمة.');}
+    epoch.current++;setWho(info);setToken(info.token);setPage('home');
+  }
   async function leave() {
     const old=token;
     try { await removeToken(); }
     catch { setNotice('تعذّر مسح الجلسة من الجهاز. جرّب تسجيل الخروج تاني.'); return; }
     epoch.current++;setToken(null);setWho(null);setData(null);setBusy(false);setPage('home');
-    setNotice('');setHint('');
+    setNotice('');setHint('');setSavedUnlock(false);
     await api.logout(old).catch(()=>{});
   }
   const refresh = useCallback(async()=>{
@@ -71,13 +87,15 @@ function LedgerApp() {
   useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){setPage('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
-  if(boot || bootError) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/>{boot ? <Spinner/> : <><Notice text={bootError} onRetry={restore}/><Button title="تسجيل دخول من جديد" variant="secondary" onPress={async()=>{try{await removeToken();setBootError('');}catch{setBootError('تعذّر مسح الجلسة من الجهاز.');}}}/></>}</ScrollView></View>;
-  if(!token) return <Login hint={hint} onLogin={signedIn}/>;
+  if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner/></ScrollView></View>;
+  if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined}/>;
   return <View style={s.frame}>
     <View style={s.header}><Brand who={who?.name}/><Button title="خروج" variant="secondary" onPress={leave}/></View>
     <ScrollView keyboardShouldPersistTaps="handled" key={page} contentContainerStyle={s.scroll} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={privateNotice}/>}
       <Notice text={notice} onRetry={refresh}/>
+      {hint&&<Notice warning text={hint}/>}
+      {page==='users'&&who?.role==='owner'&&<Users api={api} token={token} run={run} owner={who.username}/>}
       {!data && busy && <Spinner/>}
       {!data && !busy && !notice && <Button title="تحميل البيانات" onPress={refresh}/>}
       {data && <>
@@ -87,46 +105,35 @@ function LedgerApp() {
         {page==='add' && <Add accounts={data.accounts} sources={data.sources} token={token} run={run} done={()=>{setPage('home');updated();}}/>}
       </>}
     </ScrollView>
-    <View style={s.tabs} accessibilityRole="tablist">{Object.entries(labels).map(([id,title])=><Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected:id===page }} onPress={()=>setPage(id)} style={[s.tab,id===page&&s.tabActive]}><T style={[s.tabText,id===page&&s.tabTextActive]}>{title}</T></Pressable>)}</View>
+    <View style={s.tabs} accessibilityRole="tablist">{Object.entries(labels).filter(([id])=>id!=='users'||who?.role==='owner').map(([id,title])=><Pressable key={id} accessibilityRole="tab" accessibilityState={{ selected:id===page }} onPress={()=>setPage(id)} style={[s.tab,id===page&&s.tabActive]}><T style={[s.tabText,id===page&&s.tabTextActive]}>{title}</T></Pressable>)}</View>
   </View>;
 }
 
 function Brand({who}) {return <View style={s.wordmark}><T style={s.over}>{who ? `مرحباً، ${who}`:'دفتر الخزنة'}</T><T accessibilityRole="header" style={s.title}>حركة أموال الشركة</T></View>}
-function Login({hint,onLogin}) {
-  const [account,setAccount]=useState(''), [pin,setPin]=useState(''), [options,setOptions]=useState([]), [error,setError]=useState(hint), [working,setWorking]=useState(false), [loading,setLoading]=useState(true);
-  const [activationAvailable,setActivationAvailable]=useState(false), [activation,setActivation]=useState(false), [code,setCode]=useState(''), [repeat,setRepeat]=useState('');
-  const supported = native || webDemo;
-  const choices=useCallback(async()=>{
-    if (!api || !supported){setLoading(false);return;}
-    setLoading(true);setError('');
-    try{const {users,activation}=await api.authOptions();if(!Array.isArray(users)||users.length===0)throw new APIError('REQUEST_ERROR');setOptions(users);setActivationAvailable(activation===true);}
-    catch(e){setError(errorText(e));}
-    finally{setLoading(false);}
-  },[supported]);
-  useEffect(()=>{void choices()},[choices]);
+function Login({hint,onLogin,onUnlock}) {
+  const [username,setUsername]=useState(''), [password,setPassword]=useState(''), [error,setError]=useState(hint), [working,setWorking]=useState(false), [quick,setQuick]=useState(false);
+  const supported=native||webDemo, biometric=canUnlock();
   useEffect(()=>{if(hint)setError(hint)},[hint]);
-  const login=async()=>{
-    const normalized=latin(pin);
-    if(!account || !/^\d{8,12}$/.test(normalized)){setError('اختار مستخدم واكتب رمز الدخول من ٨ إلى ١٢ رقم.');return;}
-    if(activation && (!/^[a-f0-9]{32}$/i.test(code.trim()) || normalized!==latin(repeat))) {setError('راجع كود التفعيل وتأكيد رمز الدخول.');return;}
+  async function submit(unlock) {
+    if(working)return;
+    if(!unlock&&(!username.trim()||!password)){setError('اكتب اسم المستخدم وكلمة السر.');return;}
     setWorking(true);setError('');
-    try{const info=activation?await api.activate(account,code.trim(),normalized):await api.login(account,normalized);setPin('');setRepeat('');setCode('');await onLogin(info);}
-    catch(e){setError(errorText(e));}
+    try{if(unlock)await onUnlock();else{const info=await api.login(username.trim(),password);setPassword('');await onLogin(info,quick);}}
+    catch(e){setError(e.code==='UNLOCK_FAILED'?'البصمة لم تفتح الجلسة. سجّل الدخول باسم المستخدم وكلمة السر.':errorText(e));}
     finally{setWorking(false);}
-  };
+  }
   return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
-    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.muted}>سجّل الدخول برمزك الحالي لمتابعة الأرصدة والحركات.</T></View>
-    {cfg?.http && supported && <Notice warning text={cfg.allowed?privateNotice:errorText(new APIError('INSECURE'))}/>}
-    {!cfg && <Notice text="عنوان السيرفر غير صحيح. راجع إعداد التطبيق."/>}
-    {!supported && <Notice text="افتح التطبيق على الهاتف لتسجيل الدخول. المتصفح مخصص للتجربة فقط."/>}
-    <Notice text={error} onRetry={!options.length && !loading && supported?choices:undefined}/>
-    {cfg && supported && <View style={s.card}><Heading>تسجيل الدخول</Heading>
-      {loading?<Spinner/>:<Picks title="المستخدم" options={options} value={account} onSelect={setAccount}/>}
-      {activation&&<Field label="كود التفعيل" value={code} onChangeText={setCode} secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={32} editable={!working}/>}
-      <Field label={activation?'رمز الدخول الجديد':'رمز الدخول'} value={pin} onChangeText={v=>setPin(latin(v).replace(/\D/g,''))} keyboardType="number-pad" secureTextEntry maxLength={12} autoCorrect={false} textContentType={activation?'newPassword':'password'} placeholder="••••••••" onSubmitEditing={!activation?login:undefined} editable={!working}/>
-      {activation&&<Field label="تأكيد رمز الدخول" value={repeat} onChangeText={v=>setRepeat(latin(v).replace(/\D/g,''))} keyboardType="number-pad" secureTextEntry maxLength={12} autoCorrect={false} editable={!working}/>}
-      <Button title={working?'جارٍ الدخول…':activation?'تفعيل الحساب':'دخول'} disabled={working||!account||!pin||!cfg.allowed} onPress={login}/>
-      {activationAvailable&&<Button title={activation?'رجوع لتسجيل الدخول':'أول مرة؟ فعّل حسابك'} variant="secondary" disabled={working} onPress={()=>{setActivation(!activation);setPin('');setRepeat('');setCode('');setError('');}}/>}
+    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.muted}>سجّل الدخول باسم المستخدم وكلمة السر لمتابعة الأرصدة والحركات.</T></View>
+    {cfg?.http&&supported&&<Notice warning text={cfg.allowed?privateNotice:errorText(new APIError('INSECURE'))}/>}
+    {!cfg&&<Notice text="عنوان السيرفر غير صحيح. راجع إعداد التطبيق."/>}
+    {!supported&&<Notice text="افتح التطبيق على الهاتف لتسجيل الدخول. المتصفح مخصص للتجربة فقط."/>}
+    <Notice text={error}/>
+    {cfg&&supported&&<View style={s.card}><Heading>تسجيل الدخول</Heading>
+      {onUnlock&&<Button title="فتح بالبصمة" variant="secondary" disabled={working} onPress={()=>submit(true)}/>}
+      <Field label="اسم المستخدم" value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false} textContentType="username" maxLength={32} editable={!working}/>
+      <Field label="كلمة السر" value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false} textContentType="password" maxLength={256} onSubmitEditing={()=>submit(false)} editable={!working}/>
+      {biometric&&<Button title={quick?'الفتح بالبصمة مفعّل على الجهاز':'فعّل الفتح بالبصمة على هذا الجهاز'} variant="secondary" selected={quick} disabled={working} onPress={()=>setQuick(!quick)}/>}
+      <Button title={working?'جارٍ الدخول…':'دخول'} disabled={working||!username.trim()||!password||!cfg.allowed} onPress={()=>submit(false)}/>
     </View>}
     {cfg&&<T style={s.small}>عنوان السيرفر: {cfg.url}</T>}
   </ScrollView></KeyboardAvoidingView>;
@@ -144,7 +151,7 @@ function Row({row, onVoid, onReceipt}){
 
 function Home({data,setPage}) {
   return <>
-    <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.muted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب من الشيت'}</T></View>
+    <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.muted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب'}</T></View>
     <View style={s.horizontal}><Button style={s.fill} title="إضافة حركة" onPress={()=>setPage('add')}/><Button style={s.fill} title="الأرصدة الافتتاحية" variant="secondary" onPress={()=>setPage('opening')}/></View>
     <Heading>الحسابات</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><View key={a.name||i} style={[s.card,s.account]}><T style={s.muted}>{a.name}</T><T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{cash(a.balance)}</T></View>)}</View>
@@ -232,7 +239,7 @@ function Add({accounts,sources,token,run,done}) {
     if(pending.current?.fingerprint!==fingerprint){pending.current={fingerprint,id:randomUUID()};}
     setBusy(true);setError('');
     try{await run(()=>api.add(token,{id:pending.current.id,date:day,kind,cents,account,source:kind==='in'?source:'',note,images:kind==='out'?photos.map(p=>p.base64):[]}));pending.current=null;done();}
-    catch(e){pending.current.uncertain=pending.current.uncertain||['OFFLINE','TIMEOUT','GOOGLE_ERROR','WRITE_REVIEW_REQUIRED'].includes(e.code);setError(errorText(e));}
+    catch(e){pending.current.uncertain=pending.current.uncertain||['OFFLINE','TIMEOUT','INTERNAL_ERROR'].includes(e.code);setError(errorText(e));}
     finally{setBusy(false);}
   }
   const changeKind = k=>{setKind(k);if(k==='in')setPhotos([]);};

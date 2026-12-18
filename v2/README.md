@@ -1,6 +1,6 @@
 # Cash Ledger v2 on PostgreSQL
 
-Clean start. No Google credentials, APIs or migration. This Compose project uses its own containers, network and volumes. It can be tested without changing the existing deployment. It starts with the four account names, blank opening balances, three new sign-in profiles, starter source labels, zero transactions and zero receipt files. No old PIN, session, transaction, receipt or opening balance is imported. Only PostgreSQL is the ledger.
+Clean start. No Google credentials, APIs or migration. This Compose project uses its own containers, network and volumes. It can be tested without changing the existing deployment. It starts with the four account names, blank opening balances, starter source labels, zero usable sign-in accounts, zero transactions and zero receipt files. No external data is imported. Only PostgreSQL is the ledger.
 
 ## Run it on the server first, beside the existing app
 
@@ -15,7 +15,7 @@ chmod 600 v2/.env
 nano v2/.env
 ```
 
-Fill the three new settings `V2_POSTGRES_ADMIN_PASSWORD`, `V2_DB_PASSWORD` and `V2_AUTH_PEPPER` with **three separate 64-character hex strings**. A new string can be made with `openssl rand -hex 32`; generate on the server and keep `.env` private. The app uses the non-superuser Postgres role; routine app and backup services do not receive the Postgres administrator password. Start with the default `V2_PORT=6100` and `V2_ENABLE_WRITES=false`.
+Fill `V2_POSTGRES_ADMIN_PASSWORD` and `V2_DB_PASSWORD` with **two separate strong strings**. `openssl rand -hex 32` works; generate on the server and keep `.env` private. The app uses the non-superuser Postgres role; routine app and backup services do not receive the Postgres administrator password. Start with the default `V2_PORT=6100` and `V2_ENABLE_WRITES=false`.
 
 ```sh
 docker compose --env-file v2/.env -f v2/compose.yml up -d --build
@@ -23,37 +23,41 @@ docker compose --env-file v2/.env -f v2/compose.yml ps
 curl -fsS http://127.0.0.1:6100/readyz
 ```
 
-Expected: `{"ok":true,"store":"postgres"}` (actual DB readiness). `/healthz` is only liveness. Postgres is not published on any host port. Port 6100 is published only on server loopback. The auto-migration checks its history on startup. Initial PostgreSQL passwords apply only when a volume is created; changing env strings later does not rotate an existing database role or PIN pepper.
+Expected: `{"ok":true,"store":"postgres"}` (actual DB readiness). `/healthz` is only liveness. Postgres is not published on any host port. Port 6100 is published only on server loopback. The auto-migration checks its history on startup. Initial PostgreSQL passwords apply only when a volume is created; changing env strings later does not rotate an existing database role.
 
-## Enroll and test before switching
+## Existing PostgreSQL installation: back up, upgrade, then create the owner
 
-Generate a short-lived single-use enrollment code at the server console:
+The username/password release replaces PIN enrollment. On upgrade, it removes the old credential fields, revokes all old sessions, and retires the old sign-in identities. It preserves account balances, transactions, void audit actors and receipt references. Do not delete volumes or rotate the database passwords. Plan the mobile app update first: the earlier APK uses a different login API and cannot sign in after migration.
 
-```sh
-docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs issue-enrollment omar
-```
-
-Omar is the first owner; `ahmed` and `member3` are unregistered members. Codes expire after 30 minutes and generating a new one invalidates the previous one. An enrolled user's PIN cannot be overwritten with this command. The PIN must be 8 to 12 digits, not obvious, sequential or repetitive. Never put a PIN or code in a shell argument, Git, a log, chat history or an email. Give a user's code to that person privately using an approved secure channel.
-
-For Omar's first sign-in using the already installed native APK, activate from your server terminal (no password echo):
+Run this in the existing v2 checkout. Confirm the backup command reports `Backup complete` before continuing. If the backup service is down, fix it before upgrading. Before upgrade, keep ledger writes disabled for the maintenance window; set `V2_ENABLE_WRITES=false` in `v2/.env` if needed. The `sed` command removes only the obsolete shared-secret setting.
 
 ```sh
-docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/activate-local.mjs omar
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+sed -i '/^[[:space:]]*V2_AUTH_PEPPER[[:space:]]*=/d' v2/.env
+chmod 600 v2/.env
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs bootstrap-owner omar 'عمر'
 ```
 
-For members enrolling later, an app built from this branch has **أول مرة؟ فعّل حسابك** on the v2 login screen. The user enters the one-time code and chooses their own PIN on the phone over HTTPS. For the existing APK before rebuilding, each new member can use the server terminal method with the matching account ID if they have a private, authorized server session. The old APK has no mobile activation button, but reads and writes are otherwise compatible after enrollment. Only the hashes, salts and one-time code digests live in Postgres; the new pepper is in `.env`.
+The API applies migration 003 in a transaction on startup. Do not roll the image back against an upgraded database; an emergency rollback uses the pre-upgrade backup restored into a separate fresh project. The owner command prompts twice, with echo off. The username (`omar` above) and display name are examples and can be changed. No password goes into shell arguments or logs. This bootstrap command refuses to create a second initial owner when an active owner exists. For a fresh install, after readiness, run only the final owner command. Re-run the readiness check after startup if it returns connection refused while Compose is still starting.
 
-Smoke test without replacing the old backend:
+Sign in with the new username/password on the updated app. Only owners see **المستخدمون** in the app. Owners can create users (member or owner), deactivate other accounts, and reset other active accounts' passwords; deactivation and reset revoke their sessions. Owners cannot deactivate or reset themselves from this screen. An inactive username remains reserved for audit. Account creation and password reset are trusted owner actions. Share any initial or replacement password by an approved secure channel, never in chat history or a URL. Owners can add a source from the server with `docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs add-source omar 'اسم المصدر'` (use their own active owner username).
 
-1. Confirm `/readyz` returns `store:postgres`, enroll Omar, and confirm login. For phone testing beside the old API, create a temporary HTTPS reverse-proxy hostname to `http://127.0.0.1:6100` and build the app against that HTTPS URL. `app/.env` uses `EXPO_PUBLIC_API_URL`; Android rebuild steps are in the root README. Alternatively, keep the old app pointed where it is and verify from the server until cutover.
-2. Verify four accounts, blank opening balances, and no transactions. If testing writes, use a separate disposable v2 Compose project with **different** name and host port, or only enter actual balances and transactions after you decide to switch. Set `V2_ENABLE_WRITES=true` when ready and rerun Compose. It is not necessary for enrollment.
-3. To keep the already installed APK's HTTPS URL, repoint the existing nginx upstream from port 6099 to 6100 only after v2 is ready. Test and reload nginx (`sudo nginx -t && sudo systemctl reload nginx`) and check `/readyz` through the HTTPS hostname. Sign in again with the new PIN. Keeping the same hostname avoids an APK update just to change its URL. The backend rejects old sessions automatically. Leave the old stack untouched until the owner confirms v2 works. Don't use both for real work.
+Username rules: 3–32 ASCII characters; start with a letter; after that use letters, numbers, `.`, `_`, or `-`. Case is ignored. Password rules: 12–128 characters; a long passphrase is fine, spaces allowed, common and obviously weak choices refused, no required symbols or periodic rotation. PostgreSQL stores only a salted scrypt hash. The account password is never saved by the app. On supported devices, the user may choose biometric quick unlock; the short-lived bearer token is then stored behind the phone's biometric protection and the app verifies the session on unlock. No biometric data or local unlock secret is sent to the API. Sessions still expire after eight hours; a new login replaces the previous session.
 
-Use nginx to terminate TLS, preserve only the trusted client IP in `X-Real-IP`, and never forward port 6100 directly from the internet. As documented for v1, for the app's per-client login limit set `V2_TRUSTED_PROXY_IPS` to the exact nginx peer address seen by the container, configure nginx to overwrite `X-Real-IP`, and apply an nginx edge limit. Without a trusted peer setting the API ignores that header and may use a shared proxy IP bucket. v2 preserves the per-account/global 15-minute limits (6/user, 24 global) in Postgres, the 12/client guard in process, and the privacy-safe logs. Do not turn on HTTP login to an internet address.
+## Test, then switch
 
-## API compatibility and intentional changes
+1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with four blank account openings and no transactions. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
+2. Keep `V2_ENABLE_WRITES=false` during read-only testing. When ready for actual ledger writing, set `V2_ENABLE_WRITES=true` and run `docker compose --env-file v2/.env -f v2/compose.yml up -d --no-deps api`. User management is separate and works even while ledger writes are disabled.
+3. Point the intended nginx HTTPS hostname at `http://127.0.0.1:6100`. Run `sudo nginx -t && sudo systemctl reload nginx`, then check `https://<your-host>/readyz` from outside the server. In `app/.env`, set `EXPO_PUBLIC_API_URL` to the intended HTTPS host before building the app. Leave any old separate service untouched until the owner confirms v2 is working. Never write real data to both systems.
 
-The same routes, response shapes, cent units, four-account total, session lifetime, PIN hashing method and receipt JPEG rules as v1. New routes: `GET /readyz` and `POST /v1/auth/activate` (`account`, `code`, `pin`). No Sheets API, Apps Script, or Service Account is needed. Receipt bytes remain in the private v2 volume; Postgres stores ownership, order, size, checksum and the file reference. Voids mark an audit record with actor/time in Postgres and remove it from balances/list; the file is retained, but no longer served by the active receipt endpoint. An ID can never be reused after a void; a matching user retry returns `duplicate:true` and cannot restore the row. Blank opening amount writes are rejected; enter explicit zero when appropriate. Balances are integer-cent SQL aggregates, not Sheet formulas. Starter inbound sources are `تحويل`, `إيداع نقدي`, and `أخرى`; an operator can add options with `docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs add-source 'اسم المصدر'` (do not put secrets in source labels).
+Use nginx to terminate TLS. Restrict direct access to port 6100. Set `V2_TRUSTED_PROXY_IPS` to nginx's exact socket peer address as seen by the API, and have nginx overwrite `X-Real-IP` with the actual client address. Never trust forwarded headers from arbitrary clients. Login uses 6 attempts per normalized username over 15 minutes in Postgres and 12 requests per IPv4/IPv6 /64 per 15 minutes in process. Unknown usernames share a bounded counter; users do not share one global lockout. Success clears only the username counter. HTTP 429 includes `Retry-After`; failures are logged with a capped pseudonymous source tag, not usernames or passwords. Request limits elsewhere are unchanged. Wrong usernames and passwords use the same generic rejection.
+
+## API contracts and audit
+
+Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
 
 ## Daily backups and restore
 
@@ -65,9 +69,9 @@ docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh o
 docker compose --env-file v2/.env -f v2/compose.yml exec backup ls -lh /backups
 ```
 
-The local volume is not a disaster recovery copy. Back up the completed backup directories off-host to encrypted storage and keep the v2 `.env` (especially the pepper) separately in secure storage. Do not expose `/backups`. Backup contents include the ledger, receipt images and PIN hashes. Never use `down --volumes` on the v2 project as part of normal updates or old-system retirement.
+The local volume is not a disaster recovery copy. Back up the completed backup directories off-host to encrypted storage and keep the v2 `.env` separately in secure storage. Do not expose `/backups`. Backup contents include the ledger, receipt images and password hashes. Never use `down --volumes` on the v2 project as part of normal updates or old-system retirement.
 
-**Restore drill into a new isolated project, not the live database:** Copy `v2/.env` privately to `v2/.env.restore`, keep the same pepper, set `V2_PORT=16100`, and keep writes disabled. In a fresh recovery project, start only Postgres; starting the API before restore would create a schema and cause the restore guard to refuse the target. Replace the timestamp below with the backup directory you chose. Use the exact production backup volume (the default name is `cash-ledger-postgres_backups`).
+**Restore drill into a new isolated project, not the live database:** Copy `v2/.env` privately to `v2/.env.restore`, keep its database secrets, set `V2_PORT=16100`, and keep writes disabled. In a fresh recovery project, start only Postgres; starting the API before restore would create a schema and cause the restore guard to refuse the target. Replace the timestamp below with the backup directory you chose. Use the exact production backup volume (the default name is `cash-ledger-postgres_backups`).
 
 ```sh
 docker compose -p cash-ledger-postgres-restore --env-file v2/.env.restore -f v2/compose.yml up -d --wait db
@@ -76,7 +80,7 @@ docker compose -p cash-ledger-postgres-restore --env-file v2/.env.restore -f v2/
 curl -fsS http://127.0.0.1:16100/readyz
 ```
 
-Confirm the restored balances, count, latest transactions and sample receipt before pointing any proxy to it. The restore checks file hashes, refuses a nonempty target, restores the database in one transaction, and clears sessions, one-time activation codes and login counters so everyone signs in again. If it fails, keep production running and start over with a separate fresh restore target. When promoting a recovery instance explicitly provision a daily/off-host backup for that instance; the drill starts only its DB and API.
+Confirm the restored balances, count, latest transactions and sample receipt before pointing any proxy to it. The restore checks file hashes, refuses a nonempty target, restores the database in one transaction, and clears sessions and login counters so everyone signs in again. If it fails, keep production running and start over with a separate fresh restore target. When promoting a recovery instance explicitly provision a daily/off-host backup for that instance; the drill starts only its DB and API.
 
 ## Old system retirement, later and only after approval
 

@@ -1,7 +1,6 @@
 import { ApiError } from '../src/state.mjs';
 import { MAX_CENTS, MAX_IMAGE } from '../src/ledger-primitives.mjs';
 export const txId = id => typeof id === 'string' && /^[0-9a-f-]{32,36}$/.test(id);
-export const userId = id => typeof id === 'string' && /^[a-z0-9]{1,12}$/.test(id);
 const formats = new Map();
 function parts(t,zone) {
   if(!formats.has(zone)) formats.set(zone,new Intl.DateTimeFormat('en-GB',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}));
@@ -22,9 +21,4 @@ export function decodeImages(images) {
 export function validateAdd(x,now) {
   if(!x||!txId(x.id)||!Number.isSafeInteger(x.cents)||x.cents<=0||x.cents>MAX_CENTS||typeof x.date!=='string'||!day(x.date)||x.date>cairoDay(now)||!['in','out'].includes(x.kind)||typeof x.note!=='string'||x.note.length>500||(x.kind==='out'&&!x.note.trim())||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
   return decodeImages(x.images);
-}
-export function pinPolicy(pin) {
-  if(typeof pin!=='string'||!/^\d{8,12}$/.test(pin)||new Set(pin).size<4)return false;
-  const asc='01234567890123456789', desc=[...asc].reverse().join('');
-  return !asc.includes(pin)&&!desc.includes(pin)&&!/^(.{1,4})\1+$/.test(pin)&&!['12345678','1234567890','987654321','11112222','11223344','12341234'].includes(pin);
 }
