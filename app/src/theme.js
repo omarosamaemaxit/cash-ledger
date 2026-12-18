@@ -92,7 +92,7 @@ export function ThemeProvider({ children }) {
   const value = useMemo(() => {
     const t = (key, vars) => translate(lang, key, vars);
     const msg = v => (typeof v === 'string' && v ? t(v.startsWith('notice.') || v.startsWith('err.') ? v : errorKey(v)) : '');
-    return { mode, resolved, setMode: changeMode, lang, setLang: changeLang, rtl, c: palettes[resolved], s: sheets[resolved + '|' + lang], t, msg, money: cents => money(cents, lang) };
+    return { mode, resolved, setMode: changeMode, lang, setLang: changeLang, rtl, c: palettes[resolved], s: sheets[resolved + '|' + lang], t, msg, money: cents => money(cents, lang), count: n => new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-EG').format(n) };
   }, [mode, resolved, changeMode, lang, changeLang, rtl]);
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 }

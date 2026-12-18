@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, Image, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, BackHandler, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
@@ -9,6 +9,8 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { APIError, apiFor, baseConfig, cairoDate, DEFAULT_BASE, latin, newest, parseCents } from './contract.mjs';
 import { ThemeProvider, useTheme } from './theme';
 import Users from './Users';
+import { ledgerWorkbook, todayStamp } from './export-ledger.js';
+import { saveWorkbook } from './save-file.js';
 import { Button, Field, Heading, Notice, Picks, Spinner, T } from './ui';
 
 const key = 'cashLedger.biometricSession.v3', marker = 'cashLedger.biometricMarker.v3';
@@ -36,10 +38,12 @@ function Shell() {
 }
 
 function LedgerApp() {
-  const {s,c,t,msg}=useTheme();
+  const {s,c,t,msg,lang}=useTheme();
   const {width} = useWindowDimensions();
   const wide = width >= 700;
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
+  const [account,setAccount]=useState(null), [direction,setDirection]=useState('forward');
+  const [exportBusy,setExportBusy]=useState(''), [exportNote,setExportNote]=useState('');
   const [boot,setBoot]=useState(native&&Boolean(cfg?.allowed)), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
   const live = useRef(true), epoch = useRef(0);
@@ -89,7 +93,24 @@ function LedgerApp() {
     finally {if(epoch.current===draw)setBusy(false);}
   },[token,logoutWhenExpired]);
   useEffect(()=>{ if(token) void refresh(); },[token,refresh,hasQueuedRefresh]);
-  useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){setPage('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
+  useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
+  const go = (next, options={}) => {
+    setDirection(options.back ? 'back' : 'forward');
+    if(next==='account') setAccount(options.account ?? null);
+    setPage(next);
+  };
+  const back = () => go('home',{back:true});
+  async function exportLedger(scope) {
+    if(exportBusy)return;
+    setExportBusy(scope||'all');setExportNote('');
+    try {
+      const [accounts, transactions] = await Promise.all([api.accounts(token), api.transactions(token, true)]);
+      const wb = ledgerWorkbook({ lang, accounts: accounts.accounts, rows: transactions.rows, account: scope||null, today: todayStamp() });
+      const result = await saveWorkbook(wb);
+      setExportNote(result.delivered ? 'export.done' : 'export.unavailable');
+    } catch(e) { setExportNote('export.failed'); }
+    finally { setExportBusy(''); }
+  }
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
@@ -105,24 +126,45 @@ function LedgerApp() {
 
   return <View style={[s.frame, wide&&s.wideFrame]}>
     <View style={s.header}><Brand who={who?.name}/></View>
-    <ScrollView style={s.content} keyboardShouldPersistTaps="handled" key={page} contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
+    <PageTransition routeKey={page + ':' + (account || '')} direction={direction}>
+    <ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
       <Notice text={msg(notice)} onRetry={notice?refresh:undefined}/>
       {hint?<Notice warning text={msg(hint)}/>:null}
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run}/>}
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
       {page!=='settings' && <>
         {!data && busy && <Spinner/>}
         {!data && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {data && <>
-          {page==='home' && <Home data={data} setPage={setPage} role={who?.role} wide={wide}/>}
+          {page==='home' && <Home data={data} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')}/>}
+          {page==='account' && <AccountScreen name={account} data={data} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onExport={()=>exportLedger(account)} exportBusy={exportBusy} exportNote={exportNote}/>}
           {page==='transactions' && <Transactions rows={data.rows} skipped={data.skipped} token={token} run={run} updated={updated} role={who?.role}/>}
           {page==='opening' && <Opening accounts={data.accounts} token={token} run={run} updated={updated} wide={wide}/>}
-          {page==='add' && <Add accounts={data.accounts} sources={data.sources} token={token} run={run} done={()=>{setPage('home');updated();}} wide={wide}/>}
+          {page==='add' && <Add accounts={data.accounts} sources={data.sources} token={token} run={run} done={()=>{updated();go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
       </>}
     </ScrollView>
-    <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(x=><Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected:x.id===page }} onPress={()=>setPage(x.id)} style={[s.tab,x.id===page&&s.tabActive]}><T style={[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>)}</View></View>
+    </PageTransition>
+    <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(x=><Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected:x.id===page }} onPress={()=>go(x.id)} style={[s.tab,x.id===page&&s.tabActive]}><T style={[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>)}</View></View>
   </View>;
+}
+
+function PageTransition({ routeKey, direction, children }) {
+  const {rtl}=useTheme();
+  const [reduce,setReduce]=useState(false);
+  useEffect(()=>{
+    let live=true;
+    AccessibilityInfo.isReduceMotionEnabled?.().then(v=>{if(live)setReduce(Boolean(v));}).catch(()=>{});
+    const sub=AccessibilityInfo.addEventListener?.('reduceMotionChanged',v=>setReduce(Boolean(v)));
+    return ()=>{live=false;sub?.remove?.();};
+  },[]);
+  const anim=useRef(new Animated.Value(1)).current;
+  useEffect(()=>{
+    anim.setValue(0);
+    Animated.timing(anim,{toValue:1,duration:reduce?0:190,easing:Easing.out(Easing.cubic),useNativeDriver:true}).start();
+  },[routeKey,reduce,anim]);
+  const offset=direction==='back' ? (rtl?18:-18) : (rtl?-18:18);
+  return <Animated.View style={{flex:1,opacity:anim,transform:[{translateX:anim.interpolate({inputRange:[0,1],outputRange:[offset,0]})}]}}>{children}</Animated.View>;
 }
 
 function Brand({who}) {
@@ -170,27 +212,57 @@ function Login({hint,onLogin,onUnlock}) {
 }
 
 function Row({row, onVoid, onReceipt}){
-  const {s,t,money}=useTheme();
+  const {s,t,money,count}=useTheme();
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     <T style={s.label}>{row.account}</T>
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
-    <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:row.receipts})}`:''}</T>
+    <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
     {onVoid&&<View style={[s.horizontal,s.wrap]}>{row.receipts>0&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/></View>}
   </View>;
 }
 
-function Home({data,setPage,role,wide}) {
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll}) {
   const {s,t,money}=useTheme();
   const canWrite=role!=='viewer';
   return <>
     <View style={s.hero}><T style={s.over}>{t('home.total')}</T><T style={s.big}>{money(data.total)}</T><T style={s.heroMuted}>{data.total===null?t('home.totalPending'):t('home.totalHint')}</T></View>
-    {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={()=>setPage('add')}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={()=>setPage('opening')}/></View>}
+    {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={onAdd}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={onOpening}/></View>}
     {!canWrite&&<Notice warning text={t('home.readOnly')}/>}
     <Heading>{t('home.accounts')}</Heading>
-    <View style={s.grid}>{data.accounts.map((a,i)=><View key={a.name||i} style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{a.name}</T><T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{money(a.balance)}</T></View>)}</View>
-    <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={()=>setPage('transactions')}/></View>
+    <View style={s.grid}>{data.accounts.map((a,i)=><Pressable key={a.name||i} accessibilityRole="button" accessibilityLabel={a.name} onPress={()=>a.name&&onOpen(a.name)} style={({pressed})=>[s.card,s.account,wide&&s.accountWide,pressed&&s.pressed]}>
+      <T style={s.muted}>{a.name}</T>
+      <T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{money(a.balance)}</T>
+      <T style={s.small}>{t('account.open')}</T>
+    </Pressable>)}</View>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
     {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+  </>;
+}
+
+function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exportNote}) {
+  const {s,t,money,count}=useTheme();
+  const account=data.accounts.find(a=>a.name===name);
+  const rows=data.rows.filter(r=>r.account===name);
+  const incoming=rows.filter(r=>r.kind==='in').reduce((n,r)=>n+r.cents,0);
+  const outgoing=rows.filter(r=>r.kind==='out').reduce((n,r)=>n+r.cents,0);
+  const canWrite=role!=='viewer';
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('account.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <View style={s.hero}><T style={s.over}>{name}</T><T style={s.big}>{money(account?account.balance:null)}</T><T style={s.heroMuted}>{t('account.current')}</T></View>
+    <View style={s.grid}>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.opening')}</T><T style={s.label}>{money(account?account.opening:null)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.in')}</T><T style={[s.label,s.in]}>{money(incoming)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.out')}</T><T style={[s.label,s.out]}>{money(outgoing)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.count')}</T><T style={s.label}>{count(rows.length)}</T></View>
+    </View>
+    <View style={[s.horizontal,s.wrap]}>
+      {canWrite&&<Button title={t('account.add')} onPress={onAdd}/>}
+      <Button title={exportBusy?t('export.busy'):t('export.button')} variant="secondary" disabled={Boolean(exportBusy)} onPress={onExport}/>
+    </View>
+    {exportNote?<Notice warning text={t(exportNote)}/>:null}
+    <Heading>{t('account.entries')}</Heading>
+    {rows.length ? rows.map((r,i)=><Row key={r.id||i} row={r}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
   </>;
 }
 
@@ -245,9 +317,9 @@ function Opening({accounts,token,run,updated,wide}) {
   </>;
 }
 
-function Add({accounts,sources,token,run,done,wide}) {
+function Add({accounts,sources,token,run,done,wide,initialAccount}) {
   const {s,t,msg}=useTheme();
-  const [kind,setKind]=useState('in'), [account,setAccount]=useState(''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
+  const [kind,setKind]=useState('in'), [account,setAccount]=useState(initialAccount||''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
   const [photos,setPhotos]=useState([]), [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
   const pending=useRef(null);
   const blocked=busy||addingPhoto;
@@ -297,7 +369,7 @@ function Add({accounts,sources,token,run,done,wide}) {
   </View></>;
 }
 
-function Settings({who,onLogout,wide,api,token,run}) {
+function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote}) {
   const {s,t,mode,setMode,lang,setLang}=useTheme();
   const roleLabel = who?.role==='owner'?t('users.owner'):who?.role==='member'?t('users.member'):t('users.viewer');
   const accountCard = <View style={s.card}>
@@ -312,10 +384,16 @@ function Settings({who,onLogout,wide,api,token,run}) {
     <Picks title={t('settings.theme')} value={mode} onSelect={setMode} options={[{id:'light',name:t('settings.light')},{id:'dark',name:t('settings.dark')},{id:'system',name:t('settings.system')}]}/>
     <Picks title={t('settings.language')} value={lang} onSelect={setLang} options={[{id:'ar',name:t('settings.arabic')},{id:'en',name:t('settings.english')}]}/>
   </View>;
+  const exportCard = <View style={s.card}>
+    <Heading>{t('export.title')}</Heading>
+    <T style={s.muted}>{t('export.hint')}</T>
+    <Button title={exportBusy?t('export.busy'):t('export.button')} onPress={()=>onExport(null)} disabled={Boolean(exportBusy)}/>
+    {exportNote?<Notice warning text={t(exportNote)}/>:null}
+  </View>;
   const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username}/> : null;
   if (wide) return <View style={s.columns}>
-    <View style={s.column}>{accountCard}{appearanceCard}</View>
+    <View style={s.column}>{accountCard}{appearanceCard}{exportCard}</View>
     <View style={s.column}>{usersBlock}</View>
   </View>;
-  return <>{accountCard}{appearanceCard}{usersBlock}</>;
+  return <>{accountCard}{appearanceCard}{exportCard}{usersBlock}</>;
 }

@@ -48,7 +48,7 @@ export function apiFor(cfg, fetcher = fetch) {
     session: token => request('/v1/auth/session', { token }),
     logout: token => request('/v1/auth/logout', { method: 'POST', token }),
     accounts: token => request('/v1/accounts', { token }),
-    transactions: token => request('/v1/transactions', { token }),
+    transactions: (token, includeVoided) => request('/v1/transactions' + (includeVoided ? '?include_voided=1' : ''), { token }),
     add: (token, body) => request('/v1/transactions', { method: 'POST', token, body, timeout: 75_000 }),
     opening: (token, account, cents) => request('/v1/accounts/opening-balance', { method: 'PUT', token, body: { account, amount: cents / 100 } }),
     void: (token, id) => request('/v1/transactions/' + encodeURIComponent(id) + '/void', { method: 'POST', token }),

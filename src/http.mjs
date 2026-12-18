@@ -72,7 +72,7 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
       if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));
       if (method === 'GET' && path === '/v1/accounts') return send(res, 200, await ledger.accounts(token));
-      if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token));
+      if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token,{includeVoided:new URLSearchParams(req.url?.split('?')[1]??'').get('include_voided')==='1'}));
       if (method === 'PUT' && path === '/v1/accounts/opening-balance') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 200, await ledger.setOpening(token, await readJSON(req, 8192)));

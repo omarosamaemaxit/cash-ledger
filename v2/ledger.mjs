@@ -173,12 +173,14 @@ export class PgLedger {
     const [accounts,sources]=await Promise.all([accountRows(this.pool),this.pool.query('SELECT name FROM sources ORDER BY display_order')]);
     return {accounts,total:totalOf(accounts),sources:sources.rows.map(r=>r.name)};
   }
-  async transactions(v) {
+  async transactions(v,{includeVoided=false}={}) {
     await this.session(v);
+    // Voided rows stay out of the app's list unless the caller asks for the full ledger, as the export does.
     const result=await this.pool.query(`SELECT t.id,to_char(t.booking_date,'YYYY-MM-DD') AS date,t.kind,t.amount_cents,a.name AS account,
-      t.source_name,t.note,t.recorded_by,t.recorded_at,(SELECT count(*) FROM receipts r WHERE r.transaction_id=t.id)::int AS receipts
-      FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.voided_at IS NULL ORDER BY t.sequence_no`);
-    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts})),skipped:0};
+      t.source_name,t.note,t.recorded_by,t.recorded_at,(t.voided_at IS NOT NULL) AS voided,
+      (SELECT count(*) FROM receipts r WHERE r.transaction_id=t.id)::int AS receipts
+      FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
+    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts,voided:t.voided})),skipped:0};
   }
   async #write(v,op,{ownerOnly=false}={}) {
     return tx(this.pool,async db=>{
