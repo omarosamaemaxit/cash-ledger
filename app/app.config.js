@@ -1,11 +1,11 @@
 const privateHttp = process.env.EXPO_PUBLIC_ALLOW_INSECURE_HTTP === 'true';
 module.exports = {
   expo: {
-    name: 'حركة أموال الشركة', slug: 'cash-ledger-mobile', version: '1.1.1', orientation: 'portrait',
+    name: 'حركة أموال الشركة', slug: 'cash-ledger-mobile', version: '1.1.2', orientation: 'portrait',
     owner: 'omarosamaemaxit',
     userInterfaceStyle: 'dark', backgroundColor: '#F5F7F5', assetBundlePatterns: ['**/*'],
     icon: './assets/icon.png',
-    android: { package: 'com.omar.cashledger.mobile', versionCode: 3, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#101b18' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
+    android: { package: 'com.omar.cashledger.mobile', versionCode: 4, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#101b18' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
     ios: { bundleIdentifier: 'com.omar.cashledger.mobile', supportsTablet: true, infoPlist: { NSAppTransportSecurity: { NSAllowsLocalNetworking: privateHttp } } },
     androidStatusBar: { backgroundColor: '#07522C', barStyle: 'light-content' },
     web: { bundler: 'metro' },

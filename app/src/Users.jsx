@@ -1,10 +1,11 @@
 import React,{useCallback,useEffect,useState} from 'react';
 import { Modal,View } from 'react-native';
-import { s } from './theme';
+import { useTheme } from './theme';
 import { Button,Field,Heading,Notice,Picks,Spinner,T } from './ui';
 import { errorText } from './contract.mjs';
 
 export default function Users({api,token,run,owner}) {
+  const {s}=useTheme();
   const [rows,setRows]=useState(null), [error,setError]=useState(''), [busy,setBusy]=useState(false), [choice,setChoice]=useState(null);
   const [name,setName]=useState(''), [username,setUsername]=useState(''), [role,setRole]=useState('member'), [password,setPassword]=useState('');
   const [newPassword,setNewPassword]=useState(''), [modalError,setModalError]=useState(''), [done,setDone]=useState('');

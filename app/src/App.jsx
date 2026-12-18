@@ -7,7 +7,7 @@ import { randomUUID } from 'expo-crypto';
 import * as Picker from 'expo-image-picker';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { APIError, apiFor, baseConfig, cairoDate, DEFAULT_BASE, errorText, latin, newest, parseCents } from './contract.mjs';
-import { c, s } from './theme';
+import { ThemeProvider, useTheme } from './theme';
 import Users from './Users';
 import { Button, cash, Field, Heading, Notice, Picks, Spinner, T } from './ui';
 
@@ -30,10 +30,16 @@ async function storeToken(token) {
 }
 
 export default function App() {
-  return <SafeAreaProvider><SafeAreaView style={s.shell} edges={['top','bottom','left','right']}><StatusBar style="light"/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
+  return <ThemeProvider><Shell/></ThemeProvider>;
+}
+
+function Shell() {
+  const {s,c}=useTheme();
+  return <SafeAreaProvider><SafeAreaView style={s.shell} edges={['top','bottom','left','right']}><StatusBar style={c.status}/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
 }
 
 function LedgerApp() {
+  const {s,c,mode,toggle}=useTheme();
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
   const [boot,setBoot]=useState(native&&Boolean(cfg?.allowed)), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
@@ -90,7 +96,7 @@ function LedgerApp() {
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined}/>;
   return <View style={s.frame}>
-    <View style={s.header}><Brand who={who?.name}/><Button title="خروج" variant="secondary" onPress={leave}/></View>
+    <View style={s.header}><Brand who={who?.name}/><View style={s.horizontal}><Button style={s.compact} title={mode==='dark'?'نهاري':'ليلي'} variant="secondary" onPress={toggle}/><Button title="خروج" variant="secondary" onPress={leave}/></View></View>
     <ScrollView style={s.content} keyboardShouldPersistTaps="handled" key={page} contentContainerStyle={s.scroll} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={privateNotice}/>}
       <Notice text={notice} onRetry={refresh}/>
@@ -109,8 +115,12 @@ function LedgerApp() {
   </View>;
 }
 
-function Brand({who}) {return <View style={s.wordmark}><T style={s.over}>{who ? `مرحباً، ${who}`:'دفتر الخزنة'}</T><T accessibilityRole="header" style={s.title}>حركة أموال الشركة</T></View>}
+function Brand({who}) {
+  const {s}=useTheme();
+  return <View style={s.wordmark}><T style={s.over}>{who ? `مرحباً، ${who}`:'دفتر الخزنة'}</T><T accessibilityRole="header" style={s.title}>حركة أموال الشركة</T></View>;
+}
 function Login({hint,onLogin,onUnlock}) {
+  const {s}=useTheme();
   const [username,setUsername]=useState(''), [password,setPassword]=useState(''), [error,setError]=useState(hint), [working,setWorking]=useState(false), [quick,setQuick]=useState(false);
   const supported=native||webDemo, biometric=canUnlock();
   useEffect(()=>{if(hint)setError(hint)},[hint]);
@@ -140,6 +150,7 @@ function Login({hint,onLogin,onUnlock}) {
 }
 
 function Row({row, onVoid, onReceipt}){
+  const {s}=useTheme();
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{kindLabel(row.kind)}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {cash(row.cents)}</T></View>
     <T style={s.label}>{row.account}</T>
@@ -150,6 +161,7 @@ function Row({row, onVoid, onReceipt}){
 }
 
 function Home({data,setPage}) {
+  const {s}=useTheme();
   return <>
     <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.heroMuted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب'}</T></View>
     <View style={s.horizontal}><Button style={s.fill} title="إضافة حركة" onPress={()=>setPage('add')}/><Button style={s.fill} title="الأرصدة الافتتاحية" variant="secondary" onPress={()=>setPage('opening')}/></View>
@@ -161,6 +173,7 @@ function Home({data,setPage}) {
 }
 
 function Transactions({rows,skipped,token,run,updated}) {
+  const {s}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   async function confirm(){
     if(!choice||busy)return;
@@ -192,6 +205,7 @@ function Transactions({rows,skipped,token,run,updated}) {
 }
 
 function Opening({accounts,token,run,updated}) {
+  const {s}=useTheme();
   const [values,setValues]=useState({}), [saved,setSaved]=useState(''), [error,setError]=useState(''), [busy,setBusy]=useState('');
   async function save(a) {
     const raw=values[a.name]??(a.opening==null?'':String(a.opening/100));
@@ -208,6 +222,7 @@ function Opening({accounts,token,run,updated}) {
 }
 
 function Add({accounts,sources,token,run,done}) {
+  const {s}=useTheme();
   const [kind,setKind]=useState('in'), [account,setAccount]=useState(''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
   const [photos,setPhotos]=useState([]), [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
   const pending=useRef(null);
