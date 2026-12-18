@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { Platform, useColorScheme } from 'react-native';
+import { Platform, useColorScheme, View } from 'react-native';
 import * as Store from 'expo-secure-store';
 import { LANGS, money, translate } from './strings.js';
 import { errorKey } from './contract.mjs';
@@ -65,6 +65,12 @@ async function read(key) {
     return await Store.getItemAsync(key);
   } catch { return null; }
 }
+function readSync(key) {
+  try {
+    if (Platform.OS !== 'web') return null;
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  } catch { return null; }
+}
 function write(key, value) {
   try {
     if (Platform.OS === 'web') { if (typeof localStorage !== 'undefined') localStorage.setItem(key, value); return; }
@@ -72,17 +78,29 @@ function write(key, value) {
   } catch {}
 }
 
+const webMode = () => {
+  const saved = Platform.OS === 'web' ? readSync(THEME_KEY) : null;
+  return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
+};
+const webLang = () => {
+  const saved = Platform.OS === 'web' ? readSync(LANG_KEY) : null;
+  return LANGS.includes(saved) ? saved : 'ar';
+};
+
 export function ThemeProvider({ children }) {
   const system = useColorScheme();
-  const [mode, setMode] = useState('system');
-  const [lang, setLangState] = useState('ar');
+  const [mode, setMode] = useState(webMode);
+  const [lang, setLangState] = useState(webLang);
+  // Stored preference is read before the first frame so the app never paints the wrong theme or language.
+  const [ready, setReady] = useState(Platform.OS === 'web');
   useEffect(() => {
+    if (Platform.OS === 'web') return undefined;
     let live = true;
     Promise.all([read(THEME_KEY), read(LANG_KEY)]).then(([savedMode, savedLang]) => {
       if (!live) return;
       if (savedMode === 'light' || savedMode === 'dark' || savedMode === 'system') setMode(savedMode);
       if (LANGS.includes(savedLang)) setLangState(savedLang);
-    });
+    }).finally(() => { if (live) setReady(true); });
     return () => { live = false; };
   }, []);
   const changeMode = useCallback(next => { const m = ['light','dark','system'].includes(next) ? next : 'system'; setMode(m); write(THEME_KEY, m); }, []);
@@ -94,6 +112,8 @@ export function ThemeProvider({ children }) {
     const msg = v => (typeof v === 'string' && v ? t(v.startsWith('notice.') || v.startsWith('err.') ? v : errorKey(v)) : '');
     return { mode, resolved, setMode: changeMode, lang, setLang: changeLang, rtl, c: palettes[resolved], s: sheets[resolved + '|' + lang], t, msg, money: cents => money(cents, lang), count: n => new Intl.NumberFormat(lang === 'ar' ? 'ar-EG' : 'en-EG').format(n) };
   }, [mode, resolved, changeMode, lang, changeLang, rtl]);
+  // One plain frame in the device's own surface colour while the stored preference loads, so no themed content paints wrong.
+  if (!ready) return <View style={{ flex: 1, backgroundColor: palettes[system === 'light' ? 'light' : 'dark'].surface }} />;
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;
 }
 
