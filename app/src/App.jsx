@@ -13,6 +13,7 @@ import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
 import { AccountsAdmin, ListsAdmin } from './Manage';
 import { ledgerWorkbook, todayStamp } from './export-ledger.js';
+import { emptyFilters, filterRows, filterTotals, hasFilters, monthStart, previousMonth, statementFor, yearStart } from './report.mjs';
 import { saveWorkbook } from './save-file.js';
 import { Button, Field, Heading, Notice, Picks, Spinner, T } from './ui';
 
@@ -239,16 +240,25 @@ function LedgerApp() {
   useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const go = (next, options={}) => {
     setDirection(options.back ? 'back' : 'forward');
-    if(next==='account') setAccount(options.account ?? null);
+    if(next==='account'||next==='statement') setAccount(options.account ?? null);
     setPage(next);
   };
   const back = () => go('home',{back:true});
-  async function exportLedger(scope) {
+  // One export path for every place that writes a file: the whole ledger, one account, the
+  // statement's period, and the filtered entries list. Each writes exactly what is on screen.
+  async function exportLedger(options={}) {
     if(exportBusy)return;
-    setExportBusy(scope||'all');setExportNote('');
+    const {account:scope=null,from='',to='',kind='',min='',max='',words='',statement=false}=options;
+    setExportBusy('export');setExportNote('');
     try {
-      const [accounts, transactions] = await Promise.all([api.accounts(token), api.transactions(token, true)]);
-      const wb = ledgerWorkbook({ lang, accounts: accounts.accounts, rows: transactions.rows, account: scope||null, today: todayStamp() });
+      // A plain ledger export still carries the voided entries, marked. A filtered list or a
+      // statement is about the entries that count, so voided ones stay out of those.
+      const narrowed=hasFilters({from,to,kind,min,max,words,account:''});
+      const [accounts, transactions] = await Promise.all([api.accounts(token), api.transactions(token, !statement&&!narrowed)]);
+      const filters={from,to,kind,min,max,words,account:scope||''};
+      const chosen=scope?accounts.accounts.find(a=>a.name===scope):null;
+      const period=statement&&chosen?statementFor({opening:chosen.opening,rows:transactions.rows,account:scope,from,to}):null;
+      const wb = ledgerWorkbook({ lang, accounts: accounts.accounts, rows: transactions.rows, account: scope||null, today: todayStamp(), filters, period });
       const result = await saveWorkbook(wb);
       setExportNote(result.delivered ? 'export.done' : 'export.unavailable');
     } catch(e) { setExportNote('export.failed'); }
@@ -309,7 +319,7 @@ function LedgerApp() {
       {page==='pending'&&editing
         ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} outSources={view?view.outSources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
         : <>
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={()=>exportLedger({})} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
         const accounts=prev.accounts.filter(a=>a.name!==name);
         const total=accounts.length>0&&accounts.every(a=>a.balance!==null)?accounts.reduce((n,a)=>n+a.balance,0):null;
         return {...prev,accounts,total,rows:prev.rows.filter(r=>r.account!==name)};
@@ -318,9 +328,10 @@ function LedgerApp() {
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
-          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onEdit={openPending}/>}
-          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onExport={()=>exportLedger(account)} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
-          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
+          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onEdit={openPending}/>}
+          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
+          {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
           {page==='add' && <Add accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
@@ -454,7 +465,7 @@ function Row({row, onVoid, onReceipt, onEdit, onDelete}){
   </View>;
 }
 
-function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onEdit}) {
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onEdit}) {
   const {s,t,money,count}=useTheme();
   const canWrite=role!=='viewer';
   const waiting=data.rows.filter(r=>r.pending&&!r.rejected);
@@ -466,6 +477,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onEdit}) {
     </View>
     {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={onAdd}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={onOpening}/></View>}
     {!canWrite&&<Notice warning text={t('home.readOnly')}/>}
+    {data.accounts.length>0&&<Button title={t('home.statement')} variant="secondary" onPress={onStatement}/>}
     {data.accounts.length===0&&<Notice warning text={t('accounts.empty')}/>}
     <Heading>{t('home.accounts')}</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><Pressable key={a.name||i} accessibilityRole="button" accessibilityLabel={a.name} onPress={()=>a.name&&onOpen(a.name)} style={({pressed})=>[s.card,s.account,wide&&s.accountWide,pressed&&s.pressed]}>
@@ -478,7 +490,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onEdit}) {
   </>;
 }
 
-function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exportNote,onEdit}) {
+function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit}) {
   const {s,t,money,count}=useTheme();
   const account=data.accounts.find(a=>a.name===name);
   const all=data.rows.filter(r=>r.account===name);
@@ -503,6 +515,7 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exp
     </View>
     <View style={[s.horizontal,s.wrap]}>
       {canWrite&&<Button title={t('account.add')} onPress={onAdd}/>}
+      <Button title={t('statement.open')} variant="secondary" onPress={onStatement}/>
       <Button title={exportBusy?t('export.busy'):t('export.button')} variant="secondary" disabled={Boolean(exportBusy)} onPress={onExport}/>
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
@@ -511,10 +524,17 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exp
   </>;
 }
 
-function Transactions({rows,skipped,token,run,updated,role,onEdit,onDeleted}) {
-  const {s,t,msg,money}=useTheme();
+function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onDeleted,onExport,exportBusy,exportNote}) {
+  const {s,t,msg,money,count:num}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   const [removing,setRemoving]=useState(null), [removeError,setRemoveError]=useState(''), [removeBusy,setRemoveBusy]=useState(false);
+  // What he narrowed the list to. The same filters decide what the export writes, so the file
+  // always matches the rows on screen.
+  const [filters,setFilters]=useState(emptyFilters()), [showFilters,setShowFilters]=useState(false);
+  const shown=filterRows(rows,filters);
+  const totals=filterTotals(shown);
+  const active=hasFilters(filters);
+  const edit=(field,value)=>setFilters(f=>({...f,[field]:value}));
   async function confirm(){
     if(!choice||busy)return;
     setBusy(true);setError('');
@@ -533,9 +553,32 @@ function Transactions({rows,skipped,token,run,updated,role,onEdit,onDeleted}) {
   return <>
     <Heading>{t('tx.title')}</Heading>
     {Boolean(skipped)&&<Notice warning text={t('tx.skipped',{n:skipped})}/>}
-    {!rows.length&&<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
-    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
-    {rows.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
+    <View style={s.card}>
+      <Field label={t('filters.words')} value={filters.words} onChangeText={v=>edit('words',v)} placeholder={t('filters.wordsHint')} autoCapitalize="none" autoCorrect={false} maxLength={100}/>
+      <View style={[s.horizontal,s.wrap]}>
+        <Button variant="secondary" selected={showFilters||active} title={showFilters?t('filters.hide'):t('filters.show')} onPress={()=>setShowFilters(!showFilters)}/>
+        {active?<Button variant="secondary" title={t('filters.clear')} onPress={()=>setFilters(emptyFilters())}/>:null}
+      </View>
+      {showFilters?<>
+        <View style={[s.horizontal,s.wrap]}>
+          <View style={s.column}><Field label={t('filters.from')} value={filters.from} onChangeText={v=>edit('from',latin(v))} maxLength={10} autoCorrect={false} placeholder="2026-12-01"/></View>
+          <View style={s.column}><Field label={t('filters.to')} value={filters.to} onChangeText={v=>edit('to',latin(v))} maxLength={10} autoCorrect={false} placeholder="2026-12-31"/></View>
+        </View>
+        <Picks title={t('filters.account')} value={filters.account} options={[{id:'',name:t('filters.all')},...(accounts||[]).filter(a=>a.name).map(a=>({id:a.name,name:a.name}))]} onSelect={x=>edit('account',x)}/>
+        <Picks title={t('filters.kind')} value={filters.kind} options={[{id:'',name:t('filters.all')},{id:'in',name:t('row.in')},{id:'out',name:t('row.out')}]} onSelect={x=>edit('kind',x)}/>
+        <View style={[s.horizontal,s.wrap]}>
+          <View style={s.column}><Field label={t('filters.min',{unit:t('money.unit')})} value={filters.min} onChangeText={v=>edit('min',v)} keyboardType="decimal-pad" placeholder="0.00"/></View>
+          <View style={s.column}><Field label={t('filters.max',{unit:t('money.unit')})} value={filters.max} onChangeText={v=>edit('max',v)} keyboardType="decimal-pad" placeholder="0.00"/></View>
+        </View>
+      </>:null}
+      {active?<T style={s.muted}>{t('filters.summary',{n:num(totals.count),inC:money(totals.inCents),outC:money(totals.outCents)})}</T>:null}
+      <Button title={exportBusy?t('export.busy'):t('export.filtered')} variant="secondary" disabled={Boolean(exportBusy)||!shown.length} onPress={()=>onExport(filters)}/>
+      {exportNote?<Notice warning text={t(exportNote)}/>:null}
+    </View>
+    {!rows.length&&!active?<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>:null}
+    {active&&!shown.length?<View style={s.card}><T style={s.muted}>{t('filters.none')}</T></View>:null}
+    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {shown.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
       {choice&&<T>{t('tx.voidAsk',{kind:choice.kind==='in'?t('row.in'):t('row.out'),amount:money(choice.cents),account:choice.account,date:choice.date})}</T>}
@@ -556,6 +599,69 @@ function Transactions({rows,skipped,token,run,updated,role,onEdit,onDeleted}) {
       <Button title={t('common.close')} variant="secondary" onPress={()=>setImage(null)}/>
     </View></View></Modal>
   </>;
+}
+
+// A statement for one account and one period: the balance it started with, the entries inside it
+// oldest first with the balance after each one, and the balance it ended with. It reads the same
+// accounts and entries as the rest of the app, which is why it opens with no network too.
+function Statement({name,data,wide,onBack,onExport,exportBusy,exportNote}) {
+  const {s,t,money,count}=useTheme();
+  const today=cairoDate();
+  const accounts=data.accounts.filter(a=>a.name);
+  const [account,setAccount]=useState(name||(accounts[0]?accounts[0].name:''));
+  const [from,setFrom]=useState(()=>monthStart(today)), [to,setTo]=useState(today);
+  const chosen=accounts.find(a=>a.name===account);
+  const result=statementFor({opening:chosen?chosen.opening:null,rows:data.rows,account,from,to});
+  const badRange=Boolean(from&&to&&from>to);
+  const waiting=data.rows.filter(r=>r.pending&&!r.rejected&&r.account===account&&(!from||r.date>=from)&&(!to||r.date<=to)).length;
+  // The period in words, so the line reads the same way in Arabic and English.
+  const span=from&&to?t('statement.span',{from,to}):from?t('statement.fromOnly',{from}):to?t('statement.toOnly',{to}):'';
+  const subtitle=span?t('statement.closingLabel')+' · '+span:t('statement.closingLabel');
+  const pick=range=>{setFrom(range.from);setTo(range.to);};
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('statement.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <T style={s.muted}>{t('statement.hint')}</T>
+    {!accounts.length?<Notice warning text={t('accounts.empty')}/>:null}
+    {accounts.length?<View style={s.card}>
+      <Picks title={t('statement.account')} value={account} options={accounts.map(a=>({id:a.name,name:a.name}))} onSelect={setAccount}/>
+      <View style={[s.horizontal,s.wrap]}>
+        <View style={s.column}><Field label={t('statement.from')} value={from} onChangeText={v=>setFrom(latin(v))} maxLength={10} autoCorrect={false} placeholder="2026-12-01"/></View>
+        <View style={s.column}><Field label={t('statement.to')} value={to} onChangeText={v=>setTo(latin(v))} maxLength={10} autoCorrect={false} placeholder="2026-12-31"/></View>
+      </View>
+      <T style={s.small}>{t('statement.dateFormat')}</T>
+      <View style={[s.horizontal,s.wrap]}>
+        <Button variant="secondary" title={t('statement.thisMonth')} onPress={()=>pick({from:monthStart(today),to:today})}/>
+        <Button variant="secondary" title={t('statement.lastMonth')} onPress={()=>pick(previousMonth(today))}/>
+        <Button variant="secondary" title={t('statement.thisYear')} onPress={()=>pick({from:yearStart(today),to:today})}/>
+        <Button variant="secondary" title={t('statement.everything')} onPress={()=>pick({from:'',to:''})}/>
+      </View>
+    </View>:null}
+    {badRange?<Notice text={t('statement.badRange')}/>:null}
+    {chosen&&chosen.opening==null?<Notice warning text={t('statement.openingMissing')}/>:null}
+    {waiting>0?<Notice warning text={t('statement.pending',{n:count(waiting)})}/>:null}
+    <View style={s.hero}><T style={s.over}>{account||'—'}</T><T style={s.big}>{money(result.closing)}</T><T style={s.heroMuted}>{subtitle}</T></View>
+    <View style={s.grid}>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.openingLabel')}</T><T style={s.label}>{money(result.opening)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.in')}</T><T style={[s.label,s.in]}>{money(result.inCents)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.out')}</T><T style={[s.label,s.out]}>{money(result.outCents)}</T></View>
+      <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.count')}</T><T style={s.label}>{count(result.count)}</T></View>
+    </View>
+    <Button title={exportBusy?t('export.busy'):t('statement.export')} variant="secondary" disabled={Boolean(exportBusy)||!account||badRange} onPress={()=>onExport({account,from,to,statement:true})}/>
+    {exportNote?<Notice warning text={t(exportNote)}/>:null}
+    <Heading>{t('statement.movements')}</Heading>
+    {result.beforeCount>0?<T style={s.small}>{t('statement.before',{n:count(result.beforeCount)})}</T>:null}
+    {result.movements.length?result.movements.map((row,i)=><StatementRow key={row.id||i} row={row} money={money}/>):<View style={s.card}><T style={s.muted}>{t('statement.empty')}</T></View>}
+  </>;
+}
+
+// One line of the statement: the entry, and the balance the account stood at after it.
+function StatementRow({row,money}) {
+  const {s,t}=useTheme();
+  return <View style={s.listRow}>
+    <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
+    {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
+    <View style={[s.horizontal,s.spread]}><T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}</T><T style={s.small}>{t('statement.running')}: {money(row.running)}</T></View>
+  </View>;
 }
 
 function Opening({accounts,token,run,updated,wide}) {
