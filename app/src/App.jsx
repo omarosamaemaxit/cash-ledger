@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, BackHandler, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, BackHandler, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
 import { randomUUID } from 'expo-crypto';
-import * as Picker from 'expo-image-picker';
-import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { APIError, apiFor, cairoDate, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
+import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
+import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
+import { pickReceipt } from './receipt';
 import { ThemeProvider, useTheme } from './theme';
 import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
@@ -25,9 +26,27 @@ const secureOptions = t => ({ requireAuthentication:true, authenticationPrompt:t
 async function removeToken() {
   if(native){await Store.deleteItemAsync(marker);await Store.deleteItemAsync(key);}
 }
-async function storeToken(token, t) {
-  await Store.setItemAsync(key,JSON.stringify({base:cfg.url,token}),secureOptions(t));
+// The saved session also remembers who it belongs to, so a cold start with no network can
+// open the cached ledger without asking the server first.
+async function storeToken(token, who, t) {
+  await Store.setItemAsync(key,JSON.stringify({base:cfg.url,token,who:{name:who?.name,username:who?.username,role:who?.role}}),secureOptions(t));
   await Store.setItemAsync(marker,cfg.url);
+}
+// A short, cheap question to the server: is it there at all? Used before a batch of uploads so
+// a phone with no signal does not sit through a long request timeout.
+async function reachable() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 6_000);
+  try {
+    const res = await fetch(cfg.url + '/healthz', { signal: ctl.signal, redirect: 'error', headers: { accept: 'application/json' } });
+    const body = await res.json().catch(() => null);
+    return Boolean(res.ok && body && body.ok === true);
+  } catch { return false; }
+  finally { clearTimeout(timer); }
+}
+function stamp(iso, lang) {
+  try { return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso)); }
+  catch { return iso; }
 }
 
 export default function App() {
@@ -49,10 +68,25 @@ function LedgerApp() {
   const [boot,setBoot]=useState(true), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
   const [server,setServer]=useState(cfg?.url||'');
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
-  const live = useRef(true), epoch = useRef(0);
+  // Offline state: what is waiting on the phone, when the last sync landed, and whether the
+  // last attempt to reach the server worked at all.
+  const [queue,setQueue]=useState([]), [lastSync,setLastSync]=useState(''), [online,setOnline]=useState(true);
+  const [syncing,setSyncing]=useState(false), [flash,setFlash]=useState(''), [editing,setEditing]=useState(null);
+  const live = useRef(true), epoch = useRef(0), flushing = useRef(false), waiting = useRef([]);
+  useEffect(()=>{waiting.current=queue;},[queue]);
+  // The queue is read back by the uploader the moment it changes, so the ref and the state
+  // are always written together rather than one render apart.
+  const setQueueNow = useCallback(update=>{
+    const next=typeof update==='function'?update(waiting.current):update;
+    waiting.current=next;
+    setQueue(next);
+  },[]);
+  useEffect(()=>{ if(!flash)return; const id=setTimeout(()=>setFlash(''),7000); return()=>clearTimeout(id); },[flash]);
+  const scopeName = () => `${cfg?.url||''}|${who?.username||''}`;
   const logoutWhenExpired=useCallback(async()=>{
     epoch.current++;
     setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setSavedUnlock(false);setHint('notice.sessionExpired');
+    setQueueNow([]);setLastSync('');setEditing(null);
     await removeToken().catch(()=>{});
   },[]);
   useEffect(()=>{
@@ -76,11 +110,18 @@ function LedgerApp() {
     catch {throw new APIError('UNLOCK_FAILED');}
     if (!saved || saved.base!==cfg.url || !saved.token){await removeToken().catch(()=>{});setSavedUnlock(false);throw new APIError('UNLOCK_FAILED');}
     try {const u=await api.session(saved.token);epoch.current++;setWho(u);setToken(saved.token);setHint('');setPage('home');}
-    catch(e){if(e.code==='AUTH_REQUIRED')await logoutWhenExpired();throw e;}
+    catch(e){
+      if(e.code==='AUTH_REQUIRED'){await logoutWhenExpired();throw e;}
+      // No network: open the copy already on the phone rather than leaving the person locked out.
+      if(failureKind(e.code)==='network' && saved.who?.username){
+        epoch.current++;setOnline(false);setWho(saved.who);setToken(saved.token);setHint('');setPage('home');return;
+      }
+      throw e;
+    }
   }
   async function signedIn(info,save) {
     setHint('');setSavedUnlock(false);
-    try {await removeToken();if(save&&canUnlock()){await storeToken(info.token,t);setSavedUnlock(true);}}
+    try {await removeToken();if(save&&canUnlock()){await storeToken(info.token,info,t);setSavedUnlock(true);}}
     catch {setHint('login.biometricSaveFailed');}
     epoch.current++;setWho(info);setToken(info.token);setPage('home');
   }
@@ -89,7 +130,7 @@ function LedgerApp() {
     try { await removeToken(); }
     catch { setNotice('notice.logoutFailed'); return; }
     epoch.current++;setToken(null);setWho(null);setData(null);setBusy(false);setPage('home');
-    setNotice('');setHint('');setSavedUnlock(false);
+    setNotice('');setHint('');setSavedUnlock(false);setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
     await api.logout(old).catch(()=>{});
   }
   async function acceptServer(parsed) {
@@ -97,6 +138,7 @@ function LedgerApp() {
     useServer(parsed);
     setServer(parsed.url);
     setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
+    setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
     await removeToken().catch(()=>{});
   }
   async function changeServer() {
@@ -105,6 +147,7 @@ function LedgerApp() {
     await clearServer();
     cfg=null; api=null;
     setServer('');setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
+    setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
   }
   const refresh = useCallback(async()=>{
     if(!token)return;
@@ -112,11 +155,86 @@ function LedgerApp() {
     setBusy(true);setNotice('');
     try {
       const [accounts, transactions]=await Promise.all([api.accounts(token),api.transactions(token)]);
-      if(epoch.current===draw)setData({...accounts,rows:newest(transactions.rows),skipped:transactions.skipped});
-    } catch(e) { if(epoch.current===draw) {if(e.code==='AUTH_REQUIRED') void logoutWhenExpired(); else setNotice(e.code||'REQUEST_ERROR');} }
+      if(epoch.current===draw){
+        const fresh={...accounts,rows:newest(transactions.rows),skipped:transactions.skipped};
+        const at=new Date().toISOString();
+        setData(fresh);setLastSync(at);setOnline(true);
+        // The cache is what lets the list and the balances open with no network next time.
+        void writeCache(cacheRecord({url:cfg.url,who,data:fresh,savedAt:at}));
+      }
+    } catch(e) {
+      if(epoch.current===draw){
+        if(e.code==='AUTH_REQUIRED') void logoutWhenExpired();
+        // Losing the network is not an error the person has to clear: the cached copy stays up
+        // and the banner says how old it is.
+        else if(failureKind(e.code)==='network') setOnline(false);
+        else setNotice(e.code||'REQUEST_ERROR');
+      }
+    }
     finally {if(epoch.current===draw)setBusy(false);}
-  },[token,logoutWhenExpired]);
+  },[token,who,logoutWhenExpired]);
+  // Keeps one entry on the phone, with the id it will keep on the server.
+  const enqueue = useCallback(async entry=>{
+    const stored={...newEntry(entry),scope:`${cfg?.url||''}|${who?.username||''}`};
+    if(!(await putQueued(stored))) throw new APIError('OFFLINE_SAVE');
+    setQueueNow(q=>[...q.filter(x=>x.id!==stored.id),stored]);
+    return stored;
+  },[who]);
+  const markRejected = useCallback(async(entry,code)=>{
+    const next={...entry,state:'rejected',error:code||'REQUEST_ERROR'};
+    await putQueued(next);
+    setQueueNow(q=>q.map(x=>x.id===entry.id?next:x));
+  },[]);
+  // Uploads waiting entries oldest first, each with its receipt photos. A refusal keeps the
+  // entry on the phone with the reason; a network failure stops the run and waits.
+  const flushQueue = useCallback(async()=>{
+    if(!token||!who||flushing.current)return;
+    if(!waiting.current.some(e=>e.state!=='rejected'))return;
+    flushing.current=true;setSyncing(true);
+    try{
+      if(!(await reachable())){setOnline(false);return;}
+      setOnline(true);
+      const pending=waiting.current.filter(e=>e.state!=='rejected')
+        .sort((a,b)=>String(a.createdAt).localeCompare(String(b.createdAt))||String(a.id).localeCompare(String(b.id)));
+      for(const entry of pending){
+        if(!validEntry(entry)){await markRejected(entry,'INVALID_TRANSACTION');continue;}
+        try{
+          await api.add(token,payloadOf(entry));
+          await dropQueued(entry.id);
+          setQueueNow(q=>q.filter(x=>x.id!==entry.id));
+        }catch(e){
+          const kind=failureKind(e.code);
+          if(kind==='network'){setOnline(false);return;}
+          if(kind==='auth'){void logoutWhenExpired();return;}
+          if(kind==='transient'){return;}
+          await markRejected(entry,e.code||'REQUEST_ERROR');
+        }
+      }
+      await refresh();
+    } finally {flushing.current=false;setSyncing(false);}
+  },[token,who,refresh,markRejected,logoutWhenExpired]);
+  // Open on the copy saved on the phone first, then let the sync replace it.
+  useEffect(()=>{
+    if(!token||!who)return;
+    let alive=true;
+    void (async()=>{
+      const [cached,stored]=await Promise.all([readCache(cfg.url,who.username),listQueue(cfg.url,who.username)]);
+      if(!alive)return;
+      setQueueNow(stored);
+      if(cached){setData(prev=>prev||cached.data);setLastSync(cached.savedAt||'');}
+      void flushQueue();
+    })();
+    return()=>{alive=false;};
+  },[token,who,flushQueue]);
   useEffect(()=>{ if(token) void refresh(); },[token,refresh,hasQueuedRefresh]);
+  // While anything waits, keep trying: on a timer, and whenever the app comes back to the front.
+  useEffect(()=>{
+    if(!token)return;
+    const tick=()=>{ if(AppState.currentState==='active') void flushQueue(); };
+    const id=setInterval(tick,25_000);
+    const sub=AppState.addEventListener('change',state=>{ if(state==='active') void flushQueue(); });
+    return()=>{clearInterval(id);sub.remove();};
+  },[token,flushQueue]);
   useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const go = (next, options={}) => {
     setDirection(options.back ? 'back' : 'forward');
@@ -137,6 +255,21 @@ function LedgerApp() {
   }
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
+  const openPending = row => { const entry=queue.find(e=>e.id===row.id); if(entry){setEditing(entry);go('pending');} };
+  async function savePending(patch) {
+    if(!editing)return;
+    const next={...editing,...patch,state:'queued',error:''};
+    if(!(await putQueued(next))){setFlash('offline.saveFailed');return;}
+    setQueueNow(q=>q.map(x=>x.id===next.id?next:x));
+    setEditing(null);setFlash('offline.savedChanges');go('home',{back:true});
+    void flushQueue();
+  }
+  async function discardPending() {
+    if(!editing)return;
+    await dropQueued(editing.id);
+    setQueueNow(q=>q.filter(x=>x.id!==editing.id));
+    setEditing(null);go('home',{back:true});
+  }
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!cfg) return <AddressScreen onReady={acceptServer}/>;
   if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={changeServer}/>;
@@ -148,29 +281,51 @@ function LedgerApp() {
     { id:'opening', label:t('tab.opening'), hidden: who?.role==='viewer' },
     { id:'settings', label:t('tab.settings') },
   ].filter(x=>!x.hidden);
+  // Entries waiting on the phone sit beside the synced ones. The server's own numbers are
+  // never rewritten here: the banner and the pending lines say what is still on its way.
+  const view = data ? {...data, rows: mergeRows(data.rows, queue)} : null;
+  const summary = queueSummary(queue);
 
   return <View style={[s.frame, wide&&s.wideFrame]}>
     <View style={s.header}><Brand who={who?.name}/></View>
-    <PageTransition routeKey={page + ':' + (account || '')} direction={direction}>
+    <PageTransition routeKey={page + ':' + (account || '') + ':' + (editing?.id || '')} direction={direction}>
     <ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
+      {(!online||summary.pending>0||summary.rejected>0) && <OfflineBanner lastSync={lastSync} online={online} summary={summary} syncing={syncing} busy={busy} onRetry={()=>void flushQueue()}/>}
+      {flash?<Notice warning text={t(flash)}/>:null}
       <Notice text={msg(notice)} onRetry={notice?refresh:undefined} onAddress={(notice==='OFFLINE'||notice==='TIMEOUT')?changeServer:undefined}/>
       {hint?<Notice warning text={msg(hint)}/>:null}
+      {page==='pending'&&editing
+        ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
+        : <>
       {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer}/>}
       {page!=='settings' && <>
-        {!data && busy && <Spinner/>}
-        {!data && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
-        {data && <>
-          {page==='home' && <Home data={data} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')}/>}
-          {page==='account' && <AccountScreen name={account} data={data} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onExport={()=>exportLedger(account)} exportBusy={exportBusy} exportNote={exportNote}/>}
-          {page==='transactions' && <Transactions rows={data.rows} skipped={data.skipped} token={token} run={run} updated={updated} role={who?.role}/>}
-          {page==='opening' && <Opening accounts={data.accounts} token={token} run={run} updated={updated} wide={wide}/>}
-          {page==='add' && <Add accounts={data.accounts} sources={data.sources} token={token} run={run} done={()=>{updated();go('home',{back:true});}} wide={wide} initialAccount={account}/>}
+        {!view && busy && <Spinner/>}
+        {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
+        {view && <>
+          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onEdit={openPending}/>}
+          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onExport={()=>exportLedger(account)} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending}/>}
+          {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
+          {page==='add' && <Add accounts={view.accounts} sources={view.sources} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
+      </>}
       </>}
     </ScrollView>
     </PageTransition>
     <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(x=><Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected:x.id===page }} onPress={()=>go(x.id)} style={[s.tab,x.id===page&&s.tabActive]}><T style={[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>)}</View></View>
+  </View>;
+}
+
+// Says plainly that what is on screen came from the phone, and when it was last true.
+function OfflineBanner({lastSync,online,summary,syncing,busy,onRetry}) {
+  const {s,t,count,lang}=useTheme();
+  return <View accessibilityLiveRegion="polite" style={s.warning}>
+    {!online&&<T style={s.warnText}>{lastSync?t('offline.banner',{time:stamp(lastSync,lang)}):t('offline.bannerNever')}</T>}
+    {!online&&<T style={s.warnText}>{t('offline.cachedNote')}</T>}
+    {summary.pending>0&&<T style={s.warnText}>{syncing?t('offline.syncing'):t('offline.pending',{n:count(summary.pending)})}</T>}
+    {summary.rejected>0&&<T style={s.warnText}>{t('offline.rejected',{n:count(summary.rejected)})}</T>}
+    <Button variant="secondary" title={t('offline.retry')} onPress={onRetry} disabled={Boolean(busy||syncing)}/>
   </View>;
 }
 
@@ -264,22 +419,35 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
   </ScrollView></KeyboardAvoidingView>;
 }
 
-function Row({row, onVoid, onReceipt}){
-  const {s,t,money,count}=useTheme();
+function Row({row, onVoid, onReceipt, onEdit}){
+  const {s,t,money,count,msg}=useTheme();
+  const pending=Boolean(row.pending);
+  const actions=Boolean((pending&&onEdit)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt));
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
+    {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
     <T style={s.label}>{row.account}</T>
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
     <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
-    {onVoid&&<View style={[s.horizontal,s.wrap]}>{row.receipts>0&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/></View>}
+    {row.rejected?<T style={s.alertText}>{t('offline.rejectedWhy',{reason:msg(row.rejected)})}</T>:null}
+    {actions&&<View style={[s.horizontal,s.wrap]}>
+      {pending&&onEdit&&<Button title={t('offline.edit')} variant="secondary" onPress={()=>onEdit(row)}/>}
+      {!pending&&row.receipts>0&&onReceipt&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}
+      {!pending&&onVoid&&<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/>}
+    </View>}
   </View>;
 }
 
-function Home({data,role,wide,onOpen,onAdd,onOpening,onAll}) {
-  const {s,t,money}=useTheme();
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onEdit}) {
+  const {s,t,money,count}=useTheme();
   const canWrite=role!=='viewer';
+  const waiting=data.rows.filter(r=>r.pending&&!r.rejected);
+  const net=waiting.reduce((n,r)=>n+(r.kind==='in'?r.cents:-r.cents),0);
   return <>
-    <View style={s.hero}><T style={s.over}>{t('home.total')}</T><T style={s.big}>{money(data.total)}</T><T style={s.heroMuted}>{data.total===null?t('home.totalPending'):t('home.totalHint')}</T></View>
+    <View style={s.hero}><T style={s.over}>{t('home.total')}</T><T style={s.big}>{money(data.total)}</T><T style={s.heroMuted}>{data.total===null?t('home.totalPending'):t('home.totalHint')}</T>
+      {waiting.length>0&&<T style={s.heroMuted}>{t('offline.pending',{n:count(waiting.length)})}</T>}
+      {waiting.length>0&&data.total!==null&&<T style={s.heroMuted}>{t('offline.totalWithPending',{amount:money(data.total+net)})}</T>}
+    </View>
     {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={onAdd}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={onOpening}/></View>}
     {!canWrite&&<Notice warning text={t('home.readOnly')}/>}
     <Heading>{t('home.accounts')}</Heading>
@@ -289,20 +457,27 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll}) {
       <T style={s.small}>{t('account.open')}</T>
     </Pressable>)}</View>
     <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
-    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
 }
 
-function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exportNote}) {
+function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exportNote,onEdit}) {
   const {s,t,money,count}=useTheme();
   const account=data.accounts.find(a=>a.name===name);
-  const rows=data.rows.filter(r=>r.account===name);
+  const all=data.rows.filter(r=>r.account===name);
+  // The totals and the balance stay the server's numbers; entries still on the phone are listed
+  // beside them and their effect is stated separately.
+  const rows=all.filter(r=>!r.pending);
+  const waiting=all.filter(r=>r.pending&&!r.rejected);
+  const net=waiting.reduce((n,r)=>n+(r.kind==='in'?r.cents:-r.cents),0);
   const incoming=rows.filter(r=>r.kind==='in').reduce((n,r)=>n+r.cents,0);
   const outgoing=rows.filter(r=>r.kind==='out').reduce((n,r)=>n+r.cents,0);
   const canWrite=role!=='viewer';
   return <>
     <View style={[s.horizontal,s.spread]}><Heading>{t('account.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
-    <View style={s.hero}><T style={s.over}>{name}</T><T style={s.big}>{money(account?account.balance:null)}</T><T style={s.heroMuted}>{t('account.current')}</T></View>
+    <View style={s.hero}><T style={s.over}>{name}</T><T style={s.big}>{money(account?account.balance:null)}</T><T style={s.heroMuted}>{t('account.current')}</T>
+      {waiting.length>0&&<T style={s.heroMuted}>{t('offline.pendingNet',{amount:money(net)})}</T>}
+    </View>
     <View style={s.grid}>
       <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.opening')}</T><T style={s.label}>{money(account?account.opening:null)}</T></View>
       <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('account.in')}</T><T style={[s.label,s.in]}>{money(incoming)}</T></View>
@@ -315,11 +490,11 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exp
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
     <Heading>{t('account.entries')}</Heading>
-    {rows.length ? rows.map((r,i)=><Row key={r.id||i} row={r}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
+    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
   </>;
 }
 
-function Transactions({rows,skipped,token,run,updated,role}) {
+function Transactions({rows,skipped,token,run,updated,role,onEdit}) {
   const {s,t,msg,money}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   async function confirm(){
@@ -333,7 +508,7 @@ function Transactions({rows,skipped,token,run,updated,role}) {
     <Heading>{t('tx.title')}</Heading>
     {Boolean(skipped)&&<Notice warning text={t('tx.skipped',{n:skipped})}/>}
     {!rows.length&&<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
-    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onVoid={role==='owner'&&r.id ? x=>{setError('');setChoice(x);} : undefined} onReceipt={x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {rows.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
@@ -370,7 +545,7 @@ function Opening({accounts,token,run,updated,wide}) {
   </>;
 }
 
-function Add({accounts,sources,token,run,done,wide,initialAccount}) {
+function Add({accounts,sources,token,run,done,wide,initialAccount,online,enqueue}) {
   const {s,t,msg}=useTheme();
   const [kind,setKind]=useState('in'), [account,setAccount]=useState(initialAccount||''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
   const [photos,setPhotos]=useState([]), [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
@@ -380,17 +555,9 @@ function Add({accounts,sources,token,run,done,wide,initialAccount}) {
     if(photos.length>=4 || blocked) return;
     setError('');setAddingPhoto(true);
     try {
-      if(camera && !(await Picker.requestCameraPermissionsAsync()).granted){setError('add.cameraPermission');return;}
-      const options={mediaTypes:['images'],allowsEditing:false,quality:0.9};
-      const result=camera?await Picker.launchCameraAsync(options):await Picker.launchImageLibraryAsync(options);
-      if(result.canceled)return;
-      const a=result.assets[0];
-      const context=ImageManipulator.manipulate(a.uri);
-      if(a.width>1600 || a.height>1600) context.resize(a.width>=a.height?{width:1600}:{height:1600});
-      const rendered=await context.renderAsync();
-      const out=await rendered.saveAsync({format:SaveFormat.JPEG,compress:0.76,base64:true});
-      if (!out.base64 || out.base64.length>5592408){setError('INVALID_IMAGE');return;}
-      setPhotos(xs=>[...xs,{id:randomUUID(),uri:out.uri,base64:out.base64}]);
+      const out=await pickReceipt(camera);
+      if(out.error){setError(out.error);return;}
+      if(out.photo)setPhotos(xs=>[...xs,out.photo]);
     } catch(e){setError('add.photoFailed');}
     finally{setAddingPhoto(false);}
   };
@@ -401,10 +568,23 @@ function Add({accounts,sources,token,run,done,wide,initialAccount}) {
     const fingerprint=JSON.stringify([kind,account,source,cents,day,note,photos.map(p=>p.id)]);
     if(pending.current && pending.current.fingerprint!==fingerprint && pending.current.uncertain){setError('add.uncertain');return;}
     if(pending.current?.fingerprint!==fingerprint){pending.current={fingerprint,id:randomUUID()};}
+    // The id is made here and never changes: a retry, or an upload after the network returns,
+    // carries the same one, so the server can tell a repeat from a second entry.
+    const entry={id:pending.current.id,date:day,kind,cents,account,source:kind==='in'?source:'',note,images:kind==='out'?photos.map(p=>p.base64):[]};
+    const keep=async()=>{
+      try{await enqueue(entry);pending.current=null;done(true);}
+      catch{setError('offline.saveFailed');}
+    };
     setBusy(true);setError('');
-    try{await run(()=>api.add(token,{id:pending.current.id,date:day,kind,cents,account,source:kind==='in'?source:'',note,images:kind==='out'?photos.map(p=>p.base64):[]}));pending.current=null;done();}
-    catch(e){pending.current.uncertain=pending.current.uncertain||['OFFLINE','TIMEOUT','INTERNAL_ERROR'].includes(e.code);setError(e.code||'REQUEST_ERROR');}
-    finally{setBusy(false);}
+    try{
+      if(!online){await keep();return;}
+      await run(()=>api.add(token,entry));
+      pending.current=null;done(false);
+    }catch(e){
+      if(failureKind(e.code)==='network'){await keep();return;}
+      pending.current.uncertain=pending.current.uncertain||e.code==='INTERNAL_ERROR';
+      setError(e.code||'REQUEST_ERROR');
+    }finally{setBusy(false);}
   }
   const changeKind = k=>{setKind(k);if(k==='in')setPhotos([]);};
   return <><Heading>{t('add.title')}</Heading><Notice text={msg(error)}/><View style={s.card}>
@@ -418,8 +598,60 @@ function Add({accounts,sources,token,run,done,wide,initialAccount}) {
       <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
       {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
     </>}
-    <Button title={busy?t('add.saving'):t('add.save')} disabled={blocked} onPress={submit}/>
+    <Button title={busy?t('add.saving'):(online?t('add.save'):t('offline.saveLocal'))} disabled={blocked} onPress={submit}/>
+    {!online&&<T style={s.small}>{t('offline.addHint')}</T>}
   </View></>;
+}
+
+// One entry that is still on the phone: shown with the reason the server gave, kept editable
+// and uploadable again, or removable if it was a mistake.
+function PendingEdit({entry,accounts,sources,wide,busy,onSave,onDiscard,onBack}) {
+  const {s,t,msg,lang}=useTheme();
+  const [kind,setKind]=useState(entry.kind), [account,setAccount]=useState(entry.account), [source,setSource]=useState(entry.source||'');
+  const [amount,setAmount]=useState(String(entry.cents/100)), [date,setDate]=useState(entry.date), [note,setNote]=useState(entry.note||'');
+  const [photos,setPhotos]=useState((entry.images||[]).map((b,i)=>({id:'kept'+i,base64:b})));
+  const [error,setError]=useState(''), [asking,setAsking]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
+  const blocked=busy||addingPhoto;
+  const pick=async camera=>{
+    if(photos.length>=4||blocked)return;
+    setError('');setAddingPhoto(true);
+    try{
+      const out=await pickReceipt(camera);
+      if(out.error){setError(out.error);return;}
+      if(out.photo)setPhotos(xs=>[...xs,out.photo]);
+    }catch(e){setError('add.photoFailed');}
+    finally{setAddingPhoto(false);}
+  };
+  function save(){
+    const cents=parseCents(amount), day=latin(date).trim();
+    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim())){setError('add.invalid');return;}
+    onSave({kind,account,source:kind==='in'?source:'',cents,date:day,note,images:kind==='out'?photos.map(p=>p.base64):[]});
+  }
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('offline.editTitle')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <Notice warning text={t('offline.editHint')}/>
+    {entry.state==='rejected'&&entry.error?<Notice text={t('offline.rejectedWhy',{reason:msg(entry.error)})}/>:null}
+    <Notice text={msg(error)}/>
+    <View style={s.card}>
+      <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>!blocked&&setKind(k)}/>
+      <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
+      <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
+      <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
+      {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
+      <Field label={kind==='out'?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
+      {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('offline.receiptsLocal')}</T>
+        <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
+        {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri||('data:image/jpeg;base64,'+p.base64)}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
+      </>}
+      <T style={s.small}>{t('offline.queuedOn',{time:stamp(entry.createdAt,lang)})}</T>
+      <Button title={busy?t('offline.syncing'):t('offline.saveChanges')} disabled={blocked} onPress={save}/>
+      <Button title={t('offline.discard')} variant="danger" disabled={blocked} onPress={()=>setAsking(true)}/>
+    </View>
+    <Modal transparent animationType="fade" visible={asking} onRequestClose={()=>setAsking(false)}><View style={s.modal}><View style={s.modalCard}>
+      <Heading>{t('offline.discard')}</Heading><T>{t('offline.discardAsk')}</T>
+      <View style={s.horizontal}><Button style={s.fill} variant="danger" title={t('offline.discardConfirm')} onPress={()=>{setAsking(false);onDiscard();}}/><Button style={s.fill} variant="secondary" title={t('common.cancel')} onPress={()=>setAsking(false)}/></View>
+    </View></View></Modal>
+  </>;
 }
 
 function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer}) {

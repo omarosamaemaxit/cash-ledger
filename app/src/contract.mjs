@@ -1,4 +1,4 @@
-import { STRINGS } from './strings';
+import { STRINGS } from './strings.js';
 
 export const MAX_CENTS = 999999999999;
 

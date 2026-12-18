@@ -13,7 +13,9 @@ test('parse what people type into a server address, https unless private',async(
   assert.throws(()=>baseConfig('https://ledger.example/?a=1'),APIError);
   assert.throws(()=>baseConfig('http://ledger.example').url,APIError);
   assert.throws(()=>baseConfig('https://user:pass@ledger.example'),APIError);
-  await assert.rejects(apiFor(baseConfig('http://ledger.example'),()=>{throw new Error('unexpected request');}).login('omar','fixture-password'),{code:'INSECURE'});
+  // A public http address is refused when it is typed; an address that could not pass that check
+  // never gets a password sent to it either.
+  await assert.rejects(apiFor({url:'http://ledger.example',allowed:false},()=>{throw new Error('unexpected request');}).login('omar','fixture-password'),{code:'INSECURE'});
 });
 test('amount parsing uses integer cents and accepts Arabic numerals',()=>{
   assert.equal(parseCents('١٬٢٥٠٫٢٠'),125020);
