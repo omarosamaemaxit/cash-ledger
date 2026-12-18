@@ -1,6 +1,6 @@
-import { connect,tx,writeLock } from './db.mjs';
+import { authLock,connect,tx,writeLock } from './db.mjs';
 import { PgLedger } from './ledger.mjs';
-import { normalizeUsername } from './password.mjs';
+import { hashPassword,normalizeUsername } from './password.mjs';
 
 function hidden(prompt) {
   const input=process.stdin, output=process.stderr;
@@ -30,6 +30,21 @@ try {
     if(password!==await hidden('Repeat owner password (hidden): '))throw Error('Passwords do not match.');
     const u=await new PgLedger({pool}).bootstrap({username:operator,name:label,password});
     console.log(`Owner account created: ${u.username}`);
+  } else if(verb==='set-password'&&normalizeUsername(operator)&&!label&&!extra) {
+    const username=normalizeUsername(operator);
+    const password=await hidden('New password (hidden): ');
+    if(password!==await hidden('Repeat new password (hidden): '))throw Error('Passwords do not match.');
+    const hash=await hashPassword(password,username);
+    await tx(pool,async db=>{
+      await authLock(db);
+      const user=(await db.query('SELECT id FROM users WHERE username=$1 AND active',[username])).rows[0];
+      if(!user)throw Error('No active account with that username.');
+      await db.query('UPDATE users SET password_hash=$1 WHERE id=$2',[hash,user.id]);
+      await db.query('DELETE FROM sessions WHERE user_id=$1',[user.id]);
+      await db.query('DELETE FROM login_counters WHERE bucket=$1',['username:'+username]);
+      await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,happened_at) VALUES($1,$2,$3,$4)',['reset_password',user.id,user.id,new Date()]);
+    });
+    console.log(`Password changed for ${username}. Existing sessions were signed out.`);
   } else if(verb==='add-source'&&normalizeUsername(operator)&&label?.trim()&&!extra&&label.trim().length<=100) {
     await tx(pool,async db=>{
       await writeLock(db);
@@ -40,7 +55,7 @@ try {
     });
     console.log('Source available to users.');
   }else{
-    throw Error('Usage: admin.mjs bootstrap-owner <username> <display name> | add-source <owner username> <source name>');
+    throw Error('Usage: admin.mjs bootstrap-owner <username> <display name> | set-password <username> | add-source <owner username> <source name>');
   }
 }catch(e){console.error(e.code==='PASSWORD_POLICY'?'Use a strong passphrase of 12 to 128 characters; avoid obvious or repeated passwords.':e.code||e.message);process.exitCode=1;}
 finally{await pool.end();}
