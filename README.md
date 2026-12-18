@@ -7,7 +7,7 @@ An Arabic native mobile cash ledger with its own PostgreSQL database. This repos
 
 ## Mobile app
 
-The native app lives in `app/`. It defaults to the ledger's HTTPS hostname. If testing the v2 API on a different HTTPS hostname, set `EXPO_PUBLIC_API_URL` in `app/.env`. The value is compiled into the APK and must not contain credentials. Keep `EXPO_PUBLIC_ALLOW_INSECURE_HTTP=false` for public access. Username/password requires a new APK; the previous version uses a different login contract. The API URL remains configurable.
+The native app lives in `app/`. It defaults to `https://cash.inmyhome.qzz.io`. If testing the v2 API on a different HTTPS hostname, set `EXPO_PUBLIC_API_URL` in `app/.env`. The value is compiled into the APK and must not contain credentials. Keep `EXPO_PUBLIC_ALLOW_INSECURE_HTTP=false` for public access. Username/password requires a new APK; the previous version uses a different login contract. The API URL remains configurable.
 
 ```sh
 cd app

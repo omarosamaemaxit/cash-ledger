@@ -1,4 +1,4 @@
-export const DEFAULT_BASE = 'https://cash.it.nds-technology.com';
+export const DEFAULT_BASE = 'https://cash.inmyhome.qzz.io';
 export const MAX_CENTS = 999999999999;
 
 export class APIError extends Error {

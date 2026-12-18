@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { APIError, apiFor, baseConfig, cairoDate, latin, parseCents } from '../src/contract.mjs';
 const json = (data,status=200)=>new Response(JSON.stringify(data),{status});
 test('configure LAN opt-in and reject HTTP credentials outside local networks',async()=>{
-  assert.equal(baseConfig().url,'https://cash.it.nds-technology.com');
+  assert.equal(baseConfig().url,'https://cash.inmyhome.qzz.io');
   assert.equal(baseConfig('http://172.16.10.1:6099',true).allowed,true);
   assert.equal(baseConfig().allowed,true);
   assert.equal(baseConfig('http://172.16.10.1:6099',false).allowed,false);
@@ -34,7 +34,7 @@ test('closing a transaction and opening balances use the backend contract',async
   const a=apiFor(baseConfig(),async (url,opts)=>{calls.push([url,opts.method,opts.headers.authorization,opts.body]);return json({ok:true});});
   await a.opening('fake-token','Cash',123);
   await a.void('fake-token','tx-id');
-  assert.deepEqual(calls,[['https://cash.it.nds-technology.com/v1/accounts/opening-balance','PUT','Bearer fake-token','{"account":"Cash","amount":1.23}'],['https://cash.it.nds-technology.com/v1/transactions/tx-id/void','POST','Bearer fake-token',undefined]]);
+  assert.deepEqual(calls,[['https://cash.inmyhome.qzz.io/v1/accounts/opening-balance','PUT','Bearer fake-token','{"account":"Cash","amount":1.23}'],['https://cash.inmyhome.qzz.io/v1/transactions/tx-id/void','POST','Bearer fake-token',undefined]]);
 });
 
 test('owner-management calls send bearer and expected verbs and endpoints',async()=>{
