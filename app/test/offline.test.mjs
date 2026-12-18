@@ -22,19 +22,23 @@ test('a queued entry is checked against the same limits the server enforces', ()
   assert.equal(validEntry(entry({ date: '18-12-2026' })), false);
   assert.equal(validEntry(entry({ kind: 'sideways' })), false);
   assert.equal(validEntry(entry({ account: '  ' })), false);
-  assert.equal(validEntry(entry({ note: '  ' })), false, 'money out needs a note');
+  assert.equal(validEntry(entry({ note: '  ' })), false, 'money out needs a note or a reason');
+  assert.equal(validEntry(entry({ note: '  ', source: 'بوفيه' })), true, 'a reason from the expense list stands in for the note');
+  assert.equal(validEntry(entry({ source: 'x'.repeat(101) })), false, 'a reason is no longer than the list allows');
   assert.equal(validEntry(entry({ images: ['a', 'b', 'c', 'd', 'e'] })), false);
   assert.equal(validEntry(entry({ id: 'not-an-id' })), false);
   assert.equal(validEntry(entry({ kind: 'in', source: '' })), false, 'money in needs a source');
 });
 
 test('an entry keeps the shape the server accepts and drops what does not apply', () => {
-  const outgoing = newEntry({ id: '3f1c9a52-8f6e-4f4b-9a1e-5b2c7d8e9f01', date: '2026-12-18', kind: 'out', cents: 100, account: 'A', source: 'ignored', note: 'n', images: ['/9j/AA=='] });
-  assert.equal(outgoing.source, '');
-  assert.deepEqual(payloadOf(outgoing), { id: outgoing.id, date: '2026-12-18', kind: 'out', cents: 100, account: 'A', source: '', note: 'n', images: ['/9j/AA=='] });
+  const outgoing = newEntry({ id: '3f1c9a52-8f6e-4f4b-9a1e-5b2c7d8e9f01', date: '2026-12-18', kind: 'out', cents: 100, account: 'A', source: 'بوفيه', note: '', images: ['/9j/AA=='] });
+  assert.equal(outgoing.source, 'بوفيه', 'money out keeps the reason it was given');
+  assert.deepEqual(payloadOf(outgoing), { id: outgoing.id, date: '2026-12-18', kind: 'out', cents: 100, account: 'A', source: 'بوفيه', note: '', images: ['/9j/AA=='] });
   const incoming = newEntry({ id: '3f1c9a52-8f6e-4f4b-9a1e-5b2c7d8e9f02', date: '2026-12-18', kind: 'in', cents: 100, account: 'A', source: 'بيع', note: '', images: ['/9j/AA=='] });
   assert.deepEqual(incoming.images, []);
   assert.equal(incoming.source, 'بيع');
+  // Switching the direction on an entry being edited must not carry a label into the other list.
+  assert.equal(payloadOf({ ...outgoing, kind: 'in', source: '' }).source, '');
 });
 
 test('queued entries show in the list and the same id is never listed twice', () => {

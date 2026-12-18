@@ -48,12 +48,16 @@ export function safeInteger(s) {
   return n;
 }
 export async function accountRows(db) {
+  // entries counts every row on the account, voided ones included: that is exactly what a real
+  // delete of the account would remove, and the confirmation states it before it happens.
   const result = await db.query(`SELECT a.name,a.opening_cents,
-    CASE WHEN a.opening_cents IS NULL THEN NULL ELSE a.opening_cents+COALESCE(net.change,0) END AS balance
+    CASE WHEN a.opening_cents IS NULL THEN NULL ELSE a.opening_cents+COALESCE(net.change,0) END AS balance,
+    (SELECT count(*) FROM transactions t WHERE t.account_id=a.id)::int AS entries
     FROM accounts a LEFT JOIN (
       SELECT account_id,sum(CASE WHEN kind='in' THEN amount_cents ELSE -amount_cents END) AS change
       FROM transactions WHERE voided_at IS NULL GROUP BY account_id
     ) net ON net.account_id=a.id ORDER BY a.display_order`);
-  return result.rows.map(({name,opening_cents,balance})=>({name,opening:opening_cents===null?null:safeInteger(opening_cents),balance:balance===null?null:safeInteger(balance)}));
+  return result.rows.map(({name,opening_cents,balance,entries})=>({name,opening:opening_cents===null?null:safeInteger(opening_cents),balance:balance===null?null:safeInteger(balance),entries}));
 }
-export const totalOf = accounts => accounts.length===4 && accounts.every(a=>a.balance!==null) ? safeInteger(accounts.reduce((n,a)=>n+BigInt(a.balance),0n)) : null;
+// The total is only a number when every account on the ledger has an opening balance.
+export const totalOf = accounts => accounts.length>0 && accounts.every(a=>a.balance!==null) ? safeInteger(accounts.reduce((n,a)=>n+BigInt(a.balance),0n)) : null;

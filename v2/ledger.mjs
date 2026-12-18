@@ -8,6 +8,12 @@ import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs'
 const HEX = /^[0-9a-f]{64}$/;
 const same = (a,b) => typeof a==='string'&&typeof b==='string'&&HEX.test(a)&&HEX.test(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const fail = (status,code) => new ApiError(status,code);
+// A name the person typed for an account or for one of the option lists.
+function label(v,max=100) {
+  const text=typeof v==='string'?v.trim():'';
+  if(!text||[...text].length>max||/[\u0000-\u001f\u007f]/.test(text))return null;
+  return text;
+}
 function tokenParts(v) {
   if(typeof v!=='string'||v.length>89)return [];
   const [u,s,extra]=v.split('.');return extra===undefined&&/^[a-z0-9]{1,24}$/.test(u||'')&&HEX.test(s||'')?[u,s]:[];
@@ -170,8 +176,12 @@ export class PgLedger {
   }
   async accounts(v) {
     await this.session(v);
-    const [accounts,sources]=await Promise.all([accountRows(this.pool),this.pool.query('SELECT name FROM sources ORDER BY display_order')]);
-    return {accounts,total:totalOf(accounts),sources:sources.rows.map(r=>r.name)};
+    const [accounts,lists]=await Promise.all([accountRows(this.pool),this.pool.query('SELECT name,kind FROM sources ORDER BY kind,display_order')]);
+    // Two lists now: what money came in as, and what it went out for. `sources` keeps its old
+    // meaning, so a phone still on 1.5.0 reads exactly what it read before.
+    return {accounts,total:totalOf(accounts),
+      sources:lists.rows.filter(r=>r.kind==='in').map(r=>r.name),
+      outSources:lists.rows.filter(r=>r.kind==='out').map(r=>r.name)};
   }
   async transactions(v,{includeVoided=false}={}) {
     await this.session(v);
@@ -182,14 +192,14 @@ export class PgLedger {
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
     return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts,voided:t.voided})),skipped:0};
   }
-  async #write(v,op,{ownerOnly=false}={}) {
+  async #write(v,op,{ownerOnly=false,code='ROLE_CANNOT_VOID'}={}) {
     return tx(this.pool,async db=>{
       await writeLock(db);
       const u=await this.#auth(db,v);
       if(!this.writes)throw fail(503,'WRITES_DISABLED');
       // Roles are enforced here, on the server, whatever the app shows.
       if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
-      if(ownerOnly&&u.role!=='owner')throw fail(403,'ROLE_CANNOT_VOID');
+      if(ownerOnly&&u.role!=='owner')throw fail(403,code);
       return op(db,u);
     });
   }
@@ -200,9 +210,13 @@ export class PgLedger {
       // Never recycle an ID after void. Same actor retries remain duplicate successes and cannot resurrect it.
       if(prior){if(prior.recorded_user_id!==u.id)throw fail(409,'ID_IN_USE');return {ok:true,duplicate:true};}
       const a=(await db.query('SELECT id FROM accounts WHERE name=$1',[typeof x.account==='string'?x.account:null])).rows[0];
-      if(!a||(x.kind==='in'&&!(await db.query('SELECT 1 FROM sources WHERE name=$1',[typeof x.source==='string'?x.source:null])).rowCount))throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
+      const source=typeof x.source==='string'?x.source.trim():'';
+      // Money in must name a source the owner keeps in that list. Money out may name a reason, but
+      // a reason is a label on the entry: one he has since removed from the list still records.
+      const listed=x.kind!=='in'||Boolean(source&&(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[source,x.kind])).rowCount);
+      if(!a||!listed)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
       await db.query(`INSERT INTO transactions(id,booking_date,kind,amount_cents,account_id,source_name,note,recorded_by,recorded_user_id,recorded_at)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[x.id,x.date,x.kind,x.cents,a.id,x.kind==='in'?x.source:'',x.note.trim(),u.display_name,u.id,new Date(this.clock())]);
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[x.id,x.date,x.kind,x.cents,a.id,source,x.note.trim(),u.display_name,u.id,new Date(this.clock())]);
       for(const [i,bytes] of blobs.entries()){
         const storage=await this.receipts.put(bytes);
         await db.query('INSERT INTO receipts(transaction_id,position,storage_id,byte_size,sha256) VALUES($1,$2,$3,$4,$5)',[x.id,i,storage,bytes.length,digest(bytes)]);
@@ -224,6 +238,93 @@ export class PgLedger {
       await db.query('INSERT INTO account_opening_events(account_id,previous_cents,new_cents,actor_id,happened_at) VALUES($1,$2,$3,$4,$5)',[before.id,before.opening_cents,value,u.id,new Date(this.clock())]);
       return {ok:true,account:name,opening:value/100};
     });
+  }
+  // ---- What the owner controls from Settings: accounts and the two option lists ----
+  async createAccount(v,x) {
+    return this.#write(v,async(db,u)=>{
+      const name=label(x?.name,80);
+      if(!name)throw fail(400,'ACCOUNT_NAME_INVALID');
+      const raw=x?.opening;
+      const n=typeof raw==='number'?raw:typeof raw==='string'&&raw.trim()?Number(raw.replace(/,/g,'')):NaN;
+      const opening=cents(n);
+      if(opening===null||n<0)throw fail(400,'AMOUNT_INVALID');
+      const row=(await db.query(`INSERT INTO accounts(name,display_order,opening_cents)
+        SELECT $1,COALESCE(max(display_order),0)+1,$2 FROM accounts
+        ON CONFLICT(name) DO NOTHING RETURNING id,name`,[name,opening])).rows[0];
+      if(!row)throw fail(409,'ACCOUNT_EXISTS');
+      await db.query('INSERT INTO account_admin_events(action,account_name,opening_cents,actor_id,actor_label,happened_at) VALUES($1,$2,$3,$4,$5,$6)',
+        ['create',name,opening,u.id,u.display_name,new Date(this.clock())]);
+      return {ok:true,account:{name:row.name,opening,balance:opening,entries:0}};
+    },{ownerOnly:true,code:'OWNER_ONLY'});
+  }
+  async deleteAccount(v,name) {
+    const target=label(name,80);
+    if(!target)throw fail(404,'NOT_FOUND');
+    const files=await tx(this.pool,async db=>{
+      await writeLock(db);
+      const u=await this.#auth(db,v);
+      if(!this.writes)throw fail(503,'WRITES_DISABLED');
+      if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
+      if(u.role!=='owner')throw fail(403,'OWNER_ONLY');
+      const a=(await db.query('SELECT id,name,opening_cents FROM accounts WHERE name=$1',[target])).rows[0];
+      if(!a)throw fail(404,'NOT_FOUND');
+      // A real delete, as he asked: the account's entries go with it. The app states the count
+      // before it calls this, and the audit row keeps the name after the account is gone.
+      const receipts=(await db.query('SELECT r.storage_id FROM receipts r JOIN transactions t ON t.id=r.transaction_id WHERE t.account_id=$1',[a.id])).rows.map(r=>r.storage_id);
+      await db.query('DELETE FROM receipts WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id=$1)',[a.id]);
+      const entries=(await db.query('DELETE FROM transactions WHERE account_id=$1 RETURNING id',[a.id])).rowCount;
+      await db.query('DELETE FROM account_opening_events WHERE account_id=$1',[a.id]);
+      await db.query('DELETE FROM accounts WHERE id=$1',[a.id]);
+      await db.query('INSERT INTO account_admin_events(action,account_name,opening_cents,entries_removed,actor_id,actor_label,happened_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+        ['delete',a.name,a.opening_cents,entries,u.id,u.display_name,new Date(this.clock())]);
+      return receipts;
+    });
+    // Files go after the commit: a leftover file is harmless, a deleted one that a backup still
+    // refers to is not.
+    for(const id of files) await this.receipts.remove(id).catch(()=>{});
+    return {ok:true,name:target};
+  }
+  async createCategory(v,x) {
+    const kind=x?.kind==='out'?'out':x?.kind==='in'?'in':null;
+    const name=label(x?.name,100);
+    if(!kind||!name)throw fail(400,'LIST_INVALID');
+    return this.#write(v,async(db,u)=>{
+      const row=(await db.query(`INSERT INTO sources(name,kind,display_order)
+        SELECT $1,$2,COALESCE(max(display_order),0)+1 FROM sources WHERE kind=$2
+        ON CONFLICT DO NOTHING RETURNING name`,[name,kind])).rows[0];
+      if(!row)throw fail(409,'LIST_ITEM_EXISTS');
+      await db.query('INSERT INTO source_admin_events(source_name,kind,actor_id,happened_at) VALUES($1,$2,$3,$4)',
+        [name,kind,u.id,new Date(this.clock())]);
+      return {ok:true,name,kind};
+    },{ownerOnly:true,code:'OWNER_ONLY'});
+  }
+  async deleteCategory(v,kind,name) {
+    const dir=kind==='out'?'out':kind==='in'?'in':null;
+    const target=label(name,100);
+    if(!dir||!target)throw fail(400,'LIST_INVALID');
+    return this.#write(v,async db=>{
+      // Entries keep the label they were recorded with; only the picker loses it.
+      if(!(await db.query('DELETE FROM sources WHERE name=$1 AND kind=$2',[target,dir])).rowCount)throw fail(404,'NOT_FOUND');
+      return {ok:true,name:target,kind:dir};
+    },{ownerOnly:true,code:'OWNER_ONLY'});
+  }
+  // A real delete of one entry, receipt photos included. Voiding stays the reversible option.
+  async deleteEntry(v,id) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    const files=await tx(this.pool,async db=>{
+      await writeLock(db);
+      const u=await this.#auth(db,v);
+      if(!this.writes)throw fail(503,'WRITES_DISABLED');
+      if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
+      if(u.role!=='owner')throw fail(403,'OWNER_ONLY');
+      if(!(await db.query('SELECT 1 FROM transactions WHERE id=$1',[id])).rowCount)throw fail(404,'NOT_FOUND');
+      const receipts=(await db.query('SELECT storage_id FROM receipts WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
+      await db.query('DELETE FROM receipts WHERE transaction_id=$1',[id]);
+      await db.query('DELETE FROM transactions WHERE id=$1',[id]);
+      return receipts;
+    });
+    for(const storage of files) await this.receipts.remove(storage).catch(()=>{});
+    return {ok:true,id};
   }
   async void(v,id) {
     return this.#write(v,async(db,u)=>{

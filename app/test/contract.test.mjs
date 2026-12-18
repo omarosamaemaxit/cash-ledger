@@ -47,3 +47,20 @@ test('owner-management calls send bearer and expected verbs and endpoints',async
   await a.users('fixture');await a.createUser('fixture',{username:'member'});await a.resetUser('fixture','one','fixture-password');await a.deactivateUser('fixture','one');
   assert.deepEqual(calls,[['/v1/admin/users','GET','Bearer fixture'],['/v1/admin/users','POST','Bearer fixture'],['/v1/admin/users/one/password','PUT','Bearer fixture'],['/v1/admin/users/one/deactivate','POST','Bearer fixture']]);
 });
+
+test('accounts, entry lists and a real delete use the routes the server serves',async()=>{
+  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
+  await a.addAccount('fixture',{name:'خزنة الفرع',opening:1500.5});
+  await a.removeAccount('fixture','خزنة الفرع');
+  await a.addCategory('fixture','out','بوفيه');
+  await a.removeCategory('fixture','out','بوفيه');
+  await a.remove('fixture','0b7d6f2e-1c3a-4d5e-8f90-112233445566');
+  const enc=encodeURIComponent;
+  assert.deepEqual(calls,[
+    ['/v1/accounts','POST','Bearer fixture',JSON.stringify({name:'خزنة الفرع',opening:1500.5})],
+    ['/v1/accounts/'+enc('خزنة الفرع'),'DELETE','Bearer fixture',undefined],
+    ['/v1/categories','POST','Bearer fixture',JSON.stringify({kind:'out',name:'بوفيه'})],
+    ['/v1/categories/out/'+enc('بوفيه'),'DELETE','Bearer fixture',undefined],
+    ['/v1/transactions/0b7d6f2e-1c3a-4d5e-8f90-112233445566','DELETE','Bearer fixture',undefined],
+  ]);
+});

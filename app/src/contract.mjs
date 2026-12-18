@@ -83,6 +83,12 @@ export function apiFor(cfg, fetcher = fetch) {
     add: (token, body) => request('/v1/transactions', { method: 'POST', token, body, timeout: 75_000 }),
     opening: (token, account, cents) => request('/v1/accounts/opening-balance', { method: 'PUT', token, body: { account, amount: cents / 100 } }),
     void: (token, id) => request('/v1/transactions/' + encodeURIComponent(id) + '/void', { method: 'POST', token }),
+    // What the owner changes from Settings. A real delete is separate from a void on purpose.
+    remove: (token, id) => request('/v1/transactions/' + encodeURIComponent(id), { method: 'DELETE', token }),
+    addAccount: (token, body) => request('/v1/accounts', { method: 'POST', token, body }),
+    removeAccount: (token, name) => request('/v1/accounts/' + encodeURIComponent(name), { method: 'DELETE', token }),
+    addCategory: (token, kind, name) => request('/v1/categories', { method: 'POST', token, body: { kind, name } }),
+    removeCategory: (token, kind, name) => request('/v1/categories/' + kind + '/' + encodeURIComponent(name), { method: 'DELETE', token }),
     receiptURL: (id, ix) => cfg.url + '/v1/transactions/' + encodeURIComponent(id) + '/receipts/' + ix,
   };
 }

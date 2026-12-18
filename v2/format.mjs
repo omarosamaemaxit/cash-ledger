@@ -19,6 +19,11 @@ export function decodeImages(images) {
   });
 }
 export function validateAdd(x,now) {
-  if(!x||!txId(x.id)||!Number.isSafeInteger(x.cents)||x.cents<=0||x.cents>MAX_CENTS||typeof x.date!=='string'||!day(x.date)||x.date>cairoDay(now)||!['in','out'].includes(x.kind)||typeof x.note!=='string'||x.note.length>500||(x.kind==='out'&&!x.note.trim())||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
+  if(!x||!txId(x.id)||!Number.isSafeInteger(x.cents)||x.cents<=0||x.cents>MAX_CENTS||typeof x.date!=='string'||!day(x.date)||x.date>cairoDay(now)||!['in','out'].includes(x.kind)||typeof x.note!=='string'||x.note.length>500||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
+  const source=typeof x.source==='string'?x.source.trim():'';
+  if(source.length>100)throw new ApiError(400,'INVALID_TRANSACTION');
+  // Money in names its source; money out names a reason from the expense list or a note.
+  if(x.kind==='in'&&!source)throw new ApiError(400,'INVALID_TRANSACTION');
+  if(x.kind==='out'&&!source&&!x.note.trim())throw new ApiError(400,'INVALID_TRANSACTION');
   return decodeImages(x.images);
 }

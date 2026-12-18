@@ -1,6 +1,6 @@
 import test,{before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp,rm,readFile } from 'node:fs/promises';
+import { mkdtemp,rm,readFile,readdir } from 'node:fs/promises';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -44,7 +44,8 @@ before(async()=>{
 after(async()=>{if(pool)await pool.end();if(folder)await rm(folder,{recursive:true,force:true});});
 
 test('actual in-place migration retains ledger and actor, destroys old auth material, and is idempotent',async()=>{
-  assert.equal((await pool.query('SELECT count(*) FROM schema_migrations')).rows[0].count,'3');
+  const files=(await readdir(new URL('../migrations/',import.meta.url))).filter(s=>/^\d+_[a-z_]+\.sql$/.test(s)).sort();
+  assert.deepEqual((await pool.query('SELECT name FROM schema_migrations ORDER BY name')).rows.map(r=>r.name),files);
   assert.equal((await pool.query('SELECT count(*) FROM accounts WHERE opening_cents IS NULL')).rows[0].count,'4');
   assert.equal((await pool.query("SELECT count(*) FROM users WHERE active OR username IS NOT NULL")).rows[0].count,'0');
   assert.equal((await pool.query('SELECT recorded_user_id FROM transactions WHERE id=$1',[auditId])).rows[0].recorded_user_id,'omar');
@@ -123,6 +124,74 @@ test('receipt stays private and original writes-disabled mode still works',async
   await assert.rejects(ro.void(ownerToken,entry.id),{code:'WRITES_DISABLED'});
   await ledger.void(ownerToken,entry.id);
   await assert.rejects(ledger.receipt(ownerToken,entry.id,0),{code:'NOT_FOUND'});
+});
+
+test('the owner adds and really deletes accounts and both option lists',async()=>{
+  // Two lists, kept apart: the same word may sit in each, and each keeps its own order.
+  assert.deepEqual((await ledger.accounts(ownerToken)).outSources,[]);
+  await ledger.createCategory(ownerToken,{kind:'out',name:'بوفيه'});
+  await ledger.createCategory(ownerToken,{kind:'in',name:'مبيعات'});
+  await ledger.createCategory(ownerToken,{kind:'in',name:'بوفيه'});
+  await assert.rejects(ledger.createCategory(ownerToken,{kind:'out',name:'بوفيه'}),{code:'LIST_ITEM_EXISTS'});
+  await assert.rejects(ledger.createCategory(ownerToken,{kind:'sideways',name:'x'}),{code:'LIST_INVALID'});
+  await assert.rejects(ledger.createCategory(ownerToken,{kind:'out',name:'   '}),{code:'LIST_INVALID'});
+  const lists=await ledger.accounts(ownerToken);
+  assert.deepEqual(lists.outSources,['بوفيه']);
+  assert.ok(lists.sources.includes('مبيعات')&&lists.sources.includes('بوفيه'));
+
+  // A new account carries the opening balance it was created with.
+  const created=await ledger.createAccount(ownerToken,{name:'حساب مؤقت',opening:'120.50'});
+  assert.deepEqual(created.account,{name:'حساب مؤقت',opening:12050,balance:12050,entries:0});
+  await assert.rejects(ledger.createAccount(ownerToken,{name:'حساب مؤقت',opening:0}),{code:'ACCOUNT_EXISTS'});
+  await assert.rejects(ledger.createAccount(ownerToken,{name:'  ',opening:0}),{code:'ACCOUNT_NAME_INVALID'});
+  await assert.rejects(ledger.createAccount(ownerToken,{name:'بلا رصيد',opening:'abc'}),{code:'AMOUNT_INVALID'});
+
+  // An expense recorded with a reason from the list and no note.
+  const expense={id:randomUUID(),cents:7550,date:'2026-12-18',kind:'out',account:'حساب مؤقت',source:'بوفيه',note:'',images:[jpeg.toString('base64')]};
+  await ledger.add(ownerToken,expense);
+  await assert.rejects(ledger.add(ownerToken,{id:randomUUID(),cents:100,date:'2026-12-18',kind:'out',account:'حساب مؤقت',source:'',note:'',images:[]}),{code:'INVALID_TRANSACTION'});
+  // A reason is a label on the entry: one the owner has since removed from the list still records.
+  await assert.doesNotReject(ledger.add(ownerToken,{id:randomUUID(),cents:100,date:'2026-12-18',kind:'out',account:'حساب مؤقت',source:'غير موجود',note:'',images:[]}));
+  // Money in is different: its source has to be one the owner keeps in the list.
+  await assert.rejects(ledger.add(ownerToken,{id:randomUUID(),cents:100,date:'2026-12-18',kind:'in',account:'حساب مؤقت',source:'غير موجود',note:'',images:[]}),{code:'INVALID_ACCOUNT_OR_SOURCE'});
+  assert.deepEqual(await ledger.receipt(ownerToken,expense.id,0),jpeg);
+  assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name==='حساب مؤقت').entries,2);
+
+  // Deleting the account takes the entry and its receipt file with it, and leaves a name behind.
+  assert.deepEqual(await ledger.deleteAccount(ownerToken,'حساب مؤقت'),{ok:true,name:'حساب مؤقت'});
+  assert.ok(!(await ledger.accounts(ownerToken)).accounts.some(a=>a.name==='حساب مؤقت'));
+  assert.ok(!(await ledger.transactions(ownerToken)).rows.some(r=>r.id===expense.id));
+  await assert.rejects(ledger.receipt(ownerToken,expense.id,0),{code:'NOT_FOUND'});
+  assert.deepEqual((await pool.query('SELECT action,account_name,entries_removed FROM account_admin_events ORDER BY id')).rows.map(r=>[r.action,r.account_name,r.entries_removed]),[['create','حساب مؤقت',null],['delete','حساب مؤقت',2]]);
+  await assert.rejects(ledger.deleteAccount(ownerToken,'حساب مؤقت'),{code:'NOT_FOUND'});
+
+  // One entry can be deleted for good as well as voided.
+  const single={id:randomUUID(),cents:500,date:'2026-12-18',kind:'in',account:cash,source:'تحويل',note:'',images:[]};
+  await ledger.add(ownerToken,single);
+  assert.deepEqual(await ledger.deleteEntry(ownerToken,single.id),{ok:true,id:single.id});
+  assert.ok(!(await ledger.transactions(ownerToken)).rows.some(r=>r.id===single.id));
+  await assert.rejects(ledger.deleteEntry(ownerToken,single.id),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.deleteEntry(ownerToken,'nope'),{code:'INVALID_TRANSACTION_ID'});
+});
+
+test('a member and a viewer cannot change accounts, lists or delete an entry',async()=>{
+  await ledger.createUser(ownerToken,{username:'worker',name:'موظف',password:'Third fixture walnut harbour',role:'member'});
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  await ledger.createUser(ownerToken,{username:'reader',name:'قارئ',password:'Fourth fixture copper meadow',role:'viewer'});
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  const account=(await ledger.accounts(ownerToken)).accounts[0].name;
+  for(const [what,call] of [
+    ['createAccount',()=>ledger.createAccount(workerToken,{name:'x',opening:0})],
+    ['deleteAccount',()=>ledger.deleteAccount(workerToken,account)],
+    ['createCategory',()=>ledger.createCategory(workerToken,{kind:'in',name:'x'})],
+    ['deleteCategory',()=>ledger.deleteCategory(workerToken,'in','مبيعات')],
+    ['deleteEntry',()=>ledger.deleteEntry(workerToken,auditId)],
+  ]) await assert.rejects(call(),{code:'OWNER_ONLY'},what);
+  // A viewer is refused as read-only before ownership is even considered.
+  await assert.rejects(ledger.deleteEntry(readerToken,auditId),{code:'ROLE_READ_ONLY'});
+  // A member can still record an entry that uses a label from the list.
+  await ledger.add(workerToken,{id:randomUUID(),cents:900,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'',images:[]});
+  assert.ok((await ledger.transactions(ownerToken)).rows.some(r=>r.source==='بوفيه'));
 });
 
 test('HTTP route compatibility, no old auth endpoints; trusted proxy per-client 429 and logout',async t=>{

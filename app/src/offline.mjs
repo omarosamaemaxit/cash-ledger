@@ -32,9 +32,11 @@ export function validEntry(entry) {
   if (!['in', 'out'].includes(entry.kind)) return false;
   if (typeof entry.account !== 'string' || !entry.account.trim()) return false;
   if (typeof entry.note !== 'string' || entry.note.length > 500) return false;
-  if (entry.kind === 'out' && !entry.note.trim()) return false;
+  // Money out needs a reason from the expense list or a note; money in always needs a source.
+  if (entry.kind === 'out' && !entry.note.trim() && !String(entry.source || '').trim()) return false;
   if (!Array.isArray(entry.images) || entry.images.length > 4) return false;
   if (entry.kind === 'in' && entry.images.length) return false;
+  if (String(entry.source || '').length > 100) return false;
   if (entry.kind === 'in' && !String(entry.source || '').trim()) return false;
   return true;
 }
@@ -43,7 +45,7 @@ export function newEntry({ id, date, kind, cents, account, source, note, images,
   return {
     v: QUEUE_VERSION, id, date, kind, cents,
     account: String(account || '').trim(),
-    source: kind === 'in' ? String(source || '').trim() : '',
+    source: String(source || '').trim(),
     note: String(note || ''),
     images: kind === 'out' ? (images || []) : [],
     createdAt: createdAt || new Date().toISOString(),
@@ -53,7 +55,7 @@ export function newEntry({ id, date, kind, cents, account, source, note, images,
 
 export const payloadOf = entry => ({
   id: entry.id, date: entry.date, kind: entry.kind, cents: entry.cents,
-  account: entry.account, source: entry.kind === 'in' ? entry.source || '' : '',
+  account: entry.account, source: String(entry.source || '').trim(),
   note: entry.note || '', images: entry.kind === 'out' ? entry.images || [] : [],
 });
 

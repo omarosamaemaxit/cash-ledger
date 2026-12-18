@@ -11,6 +11,7 @@ import { pickReceipt } from './receipt';
 import { ThemeProvider, useTheme } from './theme';
 import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
+import { AccountsAdmin, ListsAdmin } from './Manage';
 import { ledgerWorkbook, todayStamp } from './export-ledger.js';
 import { saveWorkbook } from './save-file.js';
 import { Button, Field, Heading, Notice, Picks, Spinner, T } from './ui';
@@ -255,6 +256,16 @@ function LedgerApp() {
   }
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
+  // A delete already succeeded on the server: take it off the screen and out of the copy saved on
+  // the phone straight away, so a refresh that fails cannot leave it looking like it still exists.
+  const forget = useCallback(remove=>{
+    setData(prev=>{
+      if(!prev)return prev;
+      const next=remove(prev);
+      void writeCache(cacheRecord({url:cfg.url,who,data:next,savedAt:lastSync||new Date().toISOString()}));
+      return next;
+    });
+  },[who,lastSync]);
   const openPending = row => { const entry=queue.find(e=>e.id===row.id); if(entry){setEditing(entry);go('pending');} };
   async function savePending(patch) {
     if(!editing)return;
@@ -296,18 +307,22 @@ function LedgerApp() {
       <Notice text={msg(notice)} onRetry={notice?refresh:undefined} onAddress={(notice==='OFFLINE'||notice==='TIMEOUT')?changeServer:undefined}/>
       {hint?<Notice warning text={msg(hint)}/>:null}
       {page==='pending'&&editing
-        ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
+        ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} outSources={view?view.outSources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
         : <>
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer}/>}
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
+        const accounts=prev.accounts.filter(a=>a.name!==name);
+        const total=accounts.length>0&&accounts.every(a=>a.balance!==null)?accounts.reduce((n,a)=>n+a.balance,0):null;
+        return {...prev,accounts,total,rows:prev.rows.filter(r=>r.account!==name)};
+      })}/>}
       {page!=='settings' && <>
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
           {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onEdit={openPending}/>}
           {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onExport={()=>exportLedger(account)} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
-          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
-          {page==='add' && <Add accounts={view.accounts} sources={view.sources} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
+          {page==='add' && <Add accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
       </>}
       </>}
@@ -419,10 +434,10 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
   </ScrollView></KeyboardAvoidingView>;
 }
 
-function Row({row, onVoid, onReceipt, onEdit}){
+function Row({row, onVoid, onReceipt, onEdit, onDelete}){
   const {s,t,money,count,msg}=useTheme();
   const pending=Boolean(row.pending);
-  const actions=Boolean((pending&&onEdit)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt));
+  const actions=Boolean((pending&&onEdit)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&onDelete));
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
@@ -434,6 +449,7 @@ function Row({row, onVoid, onReceipt, onEdit}){
       {pending&&onEdit&&<Button title={t('offline.edit')} variant="secondary" onPress={()=>onEdit(row)}/>}
       {!pending&&row.receipts>0&&onReceipt&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}
       {!pending&&onVoid&&<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/>}
+      {!pending&&onDelete&&<Button title={t('row.delete')} variant="danger" onPress={()=>onDelete(row)}/>}
     </View>}
   </View>;
 }
@@ -450,6 +466,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onEdit}) {
     </View>
     {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={onAdd}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={onOpening}/></View>}
     {!canWrite&&<Notice warning text={t('home.readOnly')}/>}
+    {data.accounts.length===0&&<Notice warning text={t('accounts.empty')}/>}
     <Heading>{t('home.accounts')}</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><Pressable key={a.name||i} accessibilityRole="button" accessibilityLabel={a.name} onPress={()=>a.name&&onOpen(a.name)} style={({pressed})=>[s.card,s.account,wide&&s.accountWide,pressed&&s.pressed]}>
       <T style={s.muted}>{a.name}</T>
@@ -494,9 +511,10 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onExport,exportBusy,exp
   </>;
 }
 
-function Transactions({rows,skipped,token,run,updated,role,onEdit}) {
+function Transactions({rows,skipped,token,run,updated,role,onEdit,onDeleted}) {
   const {s,t,msg,money}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
+  const [removing,setRemoving]=useState(null), [removeError,setRemoveError]=useState(''), [removeBusy,setRemoveBusy]=useState(false);
   async function confirm(){
     if(!choice||busy)return;
     setBusy(true);setError('');
@@ -504,17 +522,31 @@ function Transactions({rows,skipped,token,run,updated,role,onEdit}) {
     catch(e){setError(e.code||'REQUEST_ERROR');}
     finally{setBusy(false);}
   }
+  // A real delete, not a void: the entry and its receipts leave the ledger for good.
+  async function confirmRemove(){
+    if(!removing||removeBusy)return;
+    setRemoveBusy(true);setRemoveError('');
+    try{await run(()=>api.remove(token,removing.id));setRemoving(null);onDeleted(removing.id);updated();}
+    catch(e){setRemoveError(e.code||'REQUEST_ERROR');}
+    finally{setRemoveBusy(false);}
+  }
   return <>
     <Heading>{t('tx.title')}</Heading>
     {Boolean(skipped)&&<Notice warning text={t('tx.skipped',{n:skipped})}/>}
     {!rows.length&&<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
-    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {rows.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {rows.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
       {choice&&<T>{t('tx.voidAsk',{kind:choice.kind==='in'?t('row.in'):t('row.out'),amount:money(choice.cents),account:choice.account,date:choice.date})}</T>}
       <T style={s.muted}>{t('tx.voidHint')}</T>
       <Notice text={msg(error)}/><View style={s.horizontal}><Button style={s.fill} variant="danger" title={busy?t('tx.voiding'):t('tx.confirmVoid')} disabled={busy} onPress={confirm}/><Button style={s.fill} variant="secondary" title={t('common.back')} disabled={busy} onPress={()=>setChoice(null)}/></View>
+    </View></View></Modal>
+    <Modal transparent animationType="fade" visible={Boolean(removing)} onRequestClose={()=>!removeBusy&&setRemoving(null)}><View style={s.modal}><View style={s.modalCard}>
+      <Heading>{t('row.delete')}</Heading>
+      {removing&&<T>{t('row.deleteAsk',{kind:removing.kind==='in'?t('row.in'):t('row.out'),amount:money(removing.cents),account:removing.account,date:removing.date})}</T>}
+      <T style={s.muted}>{t('row.deleteHint')}</T>
+      <Notice text={msg(removeError)}/><View style={s.horizontal}><Button style={s.fill} variant="danger" title={removeBusy?t('row.deleting'):t('row.deleteConfirm')} disabled={removeBusy} onPress={confirmRemove}/><Button style={s.fill} variant="secondary" title={t('common.back')} disabled={removeBusy} onPress={()=>setRemoving(null)}/></View>
     </View></View></Modal>
     <Modal transparent animationType="fade" visible={Boolean(image)} onRequestClose={()=>setImage(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.receiptTitle')}</Heading>
@@ -545,7 +577,7 @@ function Opening({accounts,token,run,updated,wide}) {
   </>;
 }
 
-function Add({accounts,sources,token,run,done,wide,initialAccount,online,enqueue}) {
+function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,online,enqueue}) {
   const {s,t,msg}=useTheme();
   const [kind,setKind]=useState('in'), [account,setAccount]=useState(initialAccount||''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
   const [photos,setPhotos]=useState([]), [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
@@ -564,13 +596,13 @@ function Add({accounts,sources,token,run,done,wide,initialAccount,online,enqueue
   async function submit(){
     if(blocked)return;
     const cents=parseCents(amount), day=latin(date).trim();
-    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim())){setError('add.invalid');return;}
+    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
     const fingerprint=JSON.stringify([kind,account,source,cents,day,note,photos.map(p=>p.id)]);
     if(pending.current && pending.current.fingerprint!==fingerprint && pending.current.uncertain){setError('add.uncertain');return;}
     if(pending.current?.fingerprint!==fingerprint){pending.current={fingerprint,id:randomUUID()};}
     // The id is made here and never changes: a retry, or an upload after the network returns,
     // carries the same one, so the server can tell a repeat from a second entry.
-    const entry={id:pending.current.id,date:day,kind,cents,account,source:kind==='in'?source:'',note,images:kind==='out'?photos.map(p=>p.base64):[]};
+    const entry={id:pending.current.id,date:day,kind,cents,account,source,note,images:kind==='out'?photos.map(p=>p.base64):[]};
     const keep=async()=>{
       try{await enqueue(entry);pending.current=null;done(true);}
       catch{setError('offline.saveFailed');}
@@ -586,14 +618,15 @@ function Add({accounts,sources,token,run,done,wide,initialAccount,online,enqueue
       setError(e.code||'REQUEST_ERROR');
     }finally{setBusy(false);}
   }
-  const changeKind = k=>{setKind(k);if(k==='in')setPhotos([]);};
+  const changeKind = k=>{if(k===kind)return;setKind(k);setSource('');if(k==='in')setPhotos([]);};
   return <><Heading>{t('add.title')}</Heading><Notice text={msg(error)}/><View style={s.card}>
     <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>!blocked&&changeKind(k)}/>
     <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
     <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
     <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
     {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
-    <Field label={kind==='out'?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
+    {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
+    <Field label={kind==='out'&&!source?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
     {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('add.receiptsHint')}</T>
       <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
       {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
@@ -605,7 +638,7 @@ function Add({accounts,sources,token,run,done,wide,initialAccount,online,enqueue
 
 // One entry that is still on the phone: shown with the reason the server gave, kept editable
 // and uploadable again, or removable if it was a mistake.
-function PendingEdit({entry,accounts,sources,wide,busy,onSave,onDiscard,onBack}) {
+function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDiscard,onBack}) {
   const {s,t,msg,lang}=useTheme();
   const [kind,setKind]=useState(entry.kind), [account,setAccount]=useState(entry.account), [source,setSource]=useState(entry.source||'');
   const [amount,setAmount]=useState(String(entry.cents/100)), [date,setDate]=useState(entry.date), [note,setNote]=useState(entry.note||'');
@@ -624,8 +657,8 @@ function PendingEdit({entry,accounts,sources,wide,busy,onSave,onDiscard,onBack})
   };
   function save(){
     const cents=parseCents(amount), day=latin(date).trim();
-    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim())){setError('add.invalid');return;}
-    onSave({kind,account,source:kind==='in'?source:'',cents,date:day,note,images:kind==='out'?photos.map(p=>p.base64):[]});
+    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
+    onSave({kind,account,source,cents,date:day,note,images:kind==='out'?photos.map(p=>p.base64):[]});
   }
   return <>
     <View style={[s.horizontal,s.spread]}><Heading>{t('offline.editTitle')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
@@ -633,12 +666,13 @@ function PendingEdit({entry,accounts,sources,wide,busy,onSave,onDiscard,onBack})
     {entry.state==='rejected'&&entry.error?<Notice text={t('offline.rejectedWhy',{reason:msg(entry.error)})}/>:null}
     <Notice text={msg(error)}/>
     <View style={s.card}>
-      <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>!blocked&&setKind(k)}/>
+      <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>{if(blocked||k===kind)return;setKind(k);setSource('');}}/>
       <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
       <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
       <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
       {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
-      <Field label={kind==='out'?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
+      {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
+      <Field label={kind==='out'&&!source?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
       {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('offline.receiptsLocal')}</T>
         <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
         {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri||('data:image/jpeg;base64,'+p.base64)}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
@@ -654,7 +688,7 @@ function PendingEdit({entry,accounts,sources,wide,busy,onSave,onDiscard,onBack})
   </>;
 }
 
-function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer}) {
+function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer,data,onChanged,onAccountDeleted}) {
   const {s,t,mode,setMode,lang,setLang}=useTheme();
   const [confirmServer,setConfirmServer]=useState(false);
   const roleLabel = who?.role==='owner'?t('users.owner'):who?.role==='member'?t('users.member'):t('users.viewer');
@@ -683,6 +717,8 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
     <Button title={t('settings.serverChange')} variant="secondary" onPress={()=>setConfirmServer(true)}/>
   </View>;
   const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username}/> : null;
+  // Accounts and the two entry lists belong to the owner, like the user list does.
+  const manageBlock = who?.role==='owner' ? <><AccountsAdmin api={api} token={token} run={run} data={data} onChanged={onChanged} onDeleted={onAccountDeleted}/><ListsAdmin api={api} token={token} run={run} data={data} onChanged={onChanged}/></> : null;
   const confirm = <Modal transparent animationType="fade" visible={confirmServer} onRequestClose={()=>setConfirmServer(false)}><View style={s.modal}><View style={s.modalCard}>
     <Heading>{t('settings.serverChange')}</Heading>
     <T>{t('settings.serverWarn')}</T>
@@ -692,6 +728,6 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
   if (wide) return <><View style={s.columns}>
     <View style={s.column}>{accountCard}{appearanceCard}{exportCard}</View>
     <View style={s.column}>{serverCard}{usersBlock}</View>
-  </View>{confirm}</>;
-  return <>{accountCard}{appearanceCard}{exportCard}{serverCard}{usersBlock}{confirm}</>;
+  </View>{manageBlock}{confirm}</>;
+  return <>{accountCard}{appearanceCard}{exportCard}{serverCard}{manageBlock}{usersBlock}{confirm}</>;
 }

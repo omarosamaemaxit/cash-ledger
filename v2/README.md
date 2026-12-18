@@ -47,6 +47,21 @@ Sign in with the new username/password on the updated app. Only owners see **ا�
 
 Username rules: 3–32 ASCII characters; start with a letter; after that use letters, numbers, `.`, `_`, or `-`. Case is ignored. Password rules: 8–128 characters; a long passphrase is fine, spaces allowed, common and obviously weak choices refused, no required symbols or periodic rotation. PostgreSQL stores only a salted scrypt hash. The account password is never saved by the app. On supported devices, the user may choose biometric quick unlock; the short-lived bearer token is then stored behind the phone's biometric protection and the app verifies the session on unlock. No biometric data or local unlock secret is sent to the API. Sessions still expire after eight hours; a new login replaces the previous session.
 
+## Accounts, both entry lists and real deletes (mobile 1.6.0)
+
+The owner now changes the ledger's lists from the app instead of the console: accounts, the sources money comes in as, and the reasons money goes out for. A new account is created with its opening balance. An entry can be deleted for good as well as voided, and deleting an account takes its entries with it; the app states the number of entries before either delete, and the server only accepts both from an owner. Nothing is archived, which is what the owner asked for while the data is still test data. Each account change leaves one `account_admin_events` row with the name, the opening balance and how many entries were removed, because the account row itself is gone afterwards.
+
+Upgrade an existing deployment the same way, with a backup first. Migration 005 runs on startup inside a transaction: it adds a direction to the option lists, keeps every existing entry and audit row, and seeds the expense list from the notes already written on existing expenses (up to eight, most used first). Ledger writes can stay enabled; the migration only widens keys.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+The 1.6.0 app needs this server. Against an older API the accounts and lists screens answer with a message that the server has to be updated first; recording entries, the offline queue and the rest keep working.
+
 ## Test, then switch
 
 1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with four blank account openings and no transactions. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
@@ -57,7 +72,7 @@ Use nginx to terminate TLS. Restrict direct access to port 6100. Set `V2_TRUSTED
 
 ## API contracts and audit
 
-Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
+Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
 
 ## Daily backups and restore
 

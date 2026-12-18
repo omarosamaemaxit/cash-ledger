@@ -25,6 +25,8 @@ function sendHTML(res, html, head) {
   res.end(head ? undefined : body);
 }
 function bearer(req) { return /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]; }
+// Names in the path are percent-encoded by the app, and accounts are named in Arabic.
+const decode = value => { try { return decodeURIComponent(value); } catch { return value; } };
 async function readJSON(req, max) {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new ApiError(415, 'JSON_REQUIRED');
   if (+(req.headers['content-length'] ?? 0) > max) throw new ApiError(413, 'BODY_TOO_LARGE');
@@ -87,6 +89,18 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
       if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));
       if (method === 'GET' && path === '/v1/accounts') return send(res, 200, await ledger.accounts(token));
+      if (method === 'POST' && path === '/v1/accounts') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 201, await ledger.createAccount(token, await readJSON(req, 4096)));
+      }
+      const accountRoute = /^\/v1\/accounts\/([^/]+)$/.exec(path ?? '');
+      if (method === 'DELETE' && accountRoute) return send(res, 200, await ledger.deleteAccount(token, decode(accountRoute[1])));
+      if (method === 'POST' && path === '/v1/categories') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 201, await ledger.createCategory(token, await readJSON(req, 4096)));
+      }
+      const categoryRoute = /^\/v1\/categories\/(in|out)\/([^/]+)$/.exec(path ?? '');
+      if (method === 'DELETE' && categoryRoute) return send(res, 200, await ledger.deleteCategory(token, categoryRoute[1], decode(categoryRoute[2])));
       if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token,{includeVoided:new URLSearchParams(req.url?.split('?')[1]??'').get('include_voided')==='1'}));
       if (method === 'PUT' && path === '/v1/accounts/opening-balance') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
@@ -104,6 +118,8 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       }
       const voidRoute = /^\/v1\/transactions\/([^/]+)\/void$/.exec(path ?? '');
       if (method === 'POST' && voidRoute) return send(res, 200, await ledger.void(token, voidRoute[1]));
+      const entryRoute = /^\/v1\/transactions\/([^/]+)$/.exec(path ?? '');
+      if (method === 'DELETE' && entryRoute) return send(res, 200, await ledger.deleteEntry(token, entryRoute[1]));
       const receiptRoute = /^\/v1\/transactions\/([^/]+)\/receipts\/([0-3])$/.exec(path ?? '');
       if (method === 'GET' && receiptRoute) {
         const bytes = await ledger.receipt(token, receiptRoute[1], +receiptRoute[2]);
