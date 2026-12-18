@@ -1,0 +1,98 @@
+import { createServer } from 'node:http';
+import { createServer as createTLS } from 'node:https';
+import { ApiError } from './state.mjs';
+import { LOGIN_OPTIONS } from './ledger-primitives.mjs';
+import { LoginGuard } from './login-guard.mjs';
+
+const MEG = 1024 * 1024;
+function send(res, status, data) {
+  if (res.destroyed) return;
+  const text = JSON.stringify(data);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) });
+  res.end(text);
+}
+function bearer(req) { return /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]; }
+async function readJSON(req, max) {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? '')) throw new ApiError(415, 'JSON_REQUIRED');
+  if (+(req.headers['content-length'] ?? 0) > max) throw new ApiError(413, 'BODY_TOO_LARGE');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > max) { chunks.length = 0; throw new ApiError(413, 'BODY_TOO_LARGE'); }
+    chunks.push(chunk);
+  }
+  try {
+    const data = JSON.parse(Buffer.concat(chunks, size).toString('utf8'));
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error();
+    return data;
+  } catch { throw new ApiError(400, 'INVALID_JSON'); }
+}
+
+export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
+  const loginGuard = new LoginGuard({ logger: log, proxies });
+  let uploads = 0;
+  return (tls ? createTLS : createServer)({ ...tls, requestTimeout: 45_000, headersTimeout: 10_000, connectionsCheckingInterval: 1000 }, async (req, res) => {
+    res.setHeader('cache-control', 'private, no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    if (demoOrigin && req.headers.origin === demoOrigin) {
+      res.setHeader('access-control-allow-origin', demoOrigin);
+      res.setHeader('access-control-allow-headers', 'authorization, content-type');
+      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+      if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
+    }
+    const path = req.url?.split('?')[0];
+    const method = req.method, token = bearer(req);
+    try {
+      if (method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
+      if (method === 'GET' && path === '/readyz' && ledger.ready) {
+        try { await ledger.ready(); } catch { throw new ApiError(503, 'NOT_READY'); }
+        return send(res, 200, { ok: true, store: 'postgres' });
+      }
+      if (method === 'GET' && path === '/v1/auth/options') return send(res, 200, { users: ledger.options ? await ledger.options() : LOGIN_OPTIONS, ...(ledger.activate ? { activation: true } : {}) });
+      if (method === 'POST' && (path === '/v1/auth/login' || (path === '/v1/auth/activate' && ledger.activate))) {
+        const source = loginGuard.before(req);
+        try {
+          const { account, pin, code } = await readJSON(req, 4096);
+          const result = path.endsWith('/activate') ? await ledger.activate(account, code, pin) : await ledger.login(account, pin);
+          return send(res, 200, result);
+        } catch (e) { loginGuard.failure(source, e); throw e; }
+      }
+      if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
+      if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));
+      if (method === 'GET' && path === '/v1/accounts') return send(res, 200, await ledger.accounts(token));
+      if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token));
+      if (method === 'PUT' && path === '/v1/accounts/opening-balance') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.setOpening(token, await readJSON(req, 8192)));
+      }
+      if (method === 'POST' && path === '/v1/transactions') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        if (uploads >= 3) throw new ApiError(503, 'BUSY');
+        uploads++;
+        try {
+          await ledger.session(token); // Reject invalid credentials before buffering images; check again under write lock.
+          const result = await ledger.add(token, await readJSON(req, 22 * MEG));
+          return send(res, result.duplicate ? 200 : 201, result);
+        } finally { uploads--; }
+      }
+      const voidRoute = /^\/v1\/transactions\/([^/]+)\/void$/.exec(path ?? '');
+      if (method === 'POST' && voidRoute) return send(res, 200, await ledger.void(token, voidRoute[1]));
+      const receiptRoute = /^\/v1\/transactions\/([^/]+)\/receipts\/([0-3])$/.exec(path ?? '');
+      if (method === 'GET' && receiptRoute) {
+        const bytes = await ledger.receipt(token, receiptRoute[1], +receiptRoute[2]);
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': bytes.length, 'content-disposition': 'inline; filename="receipt.jpg"' });
+        return res.end(bytes);
+      }
+      throw new ApiError(404, 'NOT_FOUND');
+    } catch (e) {
+      const status = e instanceof ApiError ? e.status : e?.code === '57014' || e?.code === '55P03' ? 503 : 500;
+      if (status === 429) res.setHeader('retry-after', e.retryAfter ?? 900);
+      if (!req.complete || !req.readableEnded) { res.setHeader('connection', 'close'); res.shouldKeepAlive = false; }
+      if (status >= 500 && status !== 503) {
+        log.error(JSON.stringify({ error: e instanceof ApiError ? e.code : 'INTERNAL_ERROR', operation: e.operation, upstreamStatus: e.upstreamStatus }));
+      }
+      return send(res, status, { ok: false, code: e instanceof ApiError ? e.code : status===503 ? 'BUSY' : 'INTERNAL_ERROR' });
+    }
+  });
+}

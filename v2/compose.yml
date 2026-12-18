@@ -1,0 +1,84 @@
+name: cash-ledger-postgres
+x-pg: &pg
+  PGHOST: db
+  PGPORT: "5432"
+  PGDATABASE: cash_ledger
+  PGUSER: ledger_owner
+  PGPASSWORD: ${V2_DB_PASSWORD:?Set V2_DB_PASSWORD}
+services:
+  db:
+    image: postgres:17-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: cash_ledger
+      POSTGRES_PASSWORD: ${V2_POSTGRES_ADMIN_PASSWORD:?Set V2_POSTGRES_ADMIN_PASSWORD}
+      V2_DB_PASSWORD: ${V2_DB_PASSWORD:?Set V2_DB_PASSWORD}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - db:/var/lib/postgresql/data
+      - ./ops/init-db.sh:/docker-entrypoint-initdb.d/10-ledger.sh:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "cash_ledger"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+  api:
+    build:
+      context: ..
+      dockerfile: v2/Dockerfile
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 45s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      <<: *pg
+      AUTH_PEPPER: ${V2_AUTH_PEPPER:?Set a new V2_AUTH_PEPPER}
+      ENABLE_WRITES: ${V2_ENABLE_WRITES:-false}
+      TRUSTED_PROXY_IPS: ${V2_TRUSTED_PROXY_IPS:-}
+      PORT: "6100"
+      BIND_HOST: 0.0.0.0
+      DATA_DIR: /data
+      HEALTH_PATH: /readyz
+    ports:
+      - "127.0.0.1:${V2_PORT:-6100}:6100"
+    volumes:
+      - receipts:/data
+    healthcheck:
+      test: ["CMD", "node", "src/health.mjs"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 30s
+  backup:
+    build:
+      context: ./ops
+    restart: unless-stopped
+    init: true
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      <<: *pg
+      BACKUP_HOUR_UTC: ${V2_BACKUP_HOUR_UTC:-02}
+      BACKUP_RETENTION_DAYS: ${V2_BACKUP_RETENTION_DAYS:-14}
+    volumes:
+      - receipts:/data:ro
+      - backups:/backups
+  restore:
+    profiles: [recovery]
+    build:
+      context: ./ops
+    environment: *pg
+    volumes:
+      - receipts:/data
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  db:
+  receipts:
+  backups:

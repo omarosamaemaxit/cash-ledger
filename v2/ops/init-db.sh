@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+psql -X --dbname "$POSTGRES_DB" --username "$POSTGRES_USER" -v ON_ERROR_STOP=1 <<'SQL'
+\getenv app_password V2_DB_PASSWORD
+CREATE ROLE ledger_owner WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'app_password';
+ALTER DATABASE cash_ledger OWNER TO ledger_owner;
+REVOKE CONNECT ON DATABASE cash_ledger FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+SQL

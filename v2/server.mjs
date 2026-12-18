@@ -1,0 +1,25 @@
+import { once } from 'node:events';
+import { isAbsolute } from 'node:path';
+import { connect, migrate } from './db.mjs';
+import { PgLedger } from './ledger.mjs';
+import { DiskReceipts } from '../src/state.mjs';
+import { httpServer } from '../src/http.mjs';
+import { trustedPeers } from '../src/login-guard.mjs';
+
+const pool=connect();
+let service;
+try {
+  const e=process.env, port=Number(e.PORT), host=e.BIND_HOST;
+  if(!port||!Number.isInteger(port)||port>65535||port<1||!host||!isAbsolute(e.DATA_DIR||'')||!['true','false'].includes(e.ENABLE_WRITES)||!(/^[a-f0-9]{64}$/.test(e.AUTH_PEPPER||'')))throw Error('CONFIG_INVALID');
+  const receipts=new DiskReceipts(e.DATA_DIR);await receipts.init();
+  const proxies=trustedPeers(e.TRUSTED_PROXY_IPS);
+  await migrate(pool);
+  const ledger=new PgLedger({pool,receipts,pepper:e.AUTH_PEPPER,writes:e.ENABLE_WRITES==='true'});
+  service=httpServer(ledger,console,undefined,undefined,proxies);
+  const listening=once(service,'listening');service.listen(port,host);await listening;
+  console.log(`Cash Ledger v2 on Postgres at ${host}:${port}; writes ${ledger.writes?'enabled':'disabled'}`);
+  for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>service.close(()=>pool.end()));
+} catch(error) {
+  console.error(JSON.stringify({error:error.message==='CONFIG_INVALID'?'CONFIG_INVALID':'STARTUP_FAILED',dbCode:error.code}));
+  await pool.end();process.exitCode=1;
+}

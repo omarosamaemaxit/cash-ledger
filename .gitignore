@@ -1,0 +1,25 @@
+.env
+.env.*
+!.env.example
+/tls/
+/data/
+node_modules/
+
+# Local Google key files and TLS material, including copies outside tls/.
+/service-account.json
+/service-account-*.json
+/google-service-account*.json
+/credentials*.json
+/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+
+/app/.expo/
+/app/dist/
+/app/android/
+/app/ios/
+*.apk
+*.aab
+*.jks
