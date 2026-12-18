@@ -30,7 +30,7 @@ async function storeToken(token) {
 }
 
 export default function App() {
-  return <SafeAreaProvider><SafeAreaView style={s.base} edges={['top','bottom','left','right']}><StatusBar style="light"/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
+  return <SafeAreaProvider><SafeAreaView style={s.shell} edges={['top','bottom','left','right']}><StatusBar style="light"/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
 }
 
 function LedgerApp() {
@@ -87,11 +87,11 @@ function LedgerApp() {
   useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){setPage('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
   const updated=()=>setHasQueuedRefresh(x=>x+1);
-  if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner/></ScrollView></View>;
+  if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined}/>;
   return <View style={s.frame}>
     <View style={s.header}><Brand who={who?.name}/><Button title="خروج" variant="secondary" onPress={leave}/></View>
-    <ScrollView keyboardShouldPersistTaps="handled" key={page} contentContainerStyle={s.scroll} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
+    <ScrollView style={s.content} keyboardShouldPersistTaps="handled" key={page} contentContainerStyle={s.scroll} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={privateNotice}/>}
       <Notice text={notice} onRetry={refresh}/>
       {hint&&<Notice warning text={hint}/>}
@@ -122,8 +122,8 @@ function Login({hint,onLogin,onUnlock}) {
     catch(e){setError(e.code==='UNLOCK_FAILED'?'البصمة لم تفتح الجلسة. سجّل الدخول باسم المستخدم وكلمة السر.':errorText(e));}
     finally{setWorking(false);}
   }
-  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
-    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.muted}>سجّل الدخول باسم المستخدم وكلمة السر لمتابعة الأرصدة والحركات.</T></View>
+  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
+    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.heroMuted}>سجّل الدخول باسم المستخدم وكلمة السر لمتابعة الأرصدة والحركات.</T></View>
     {cfg?.http&&supported&&<Notice warning text={cfg.allowed?privateNotice:errorText(new APIError('INSECURE'))}/>}
     {!cfg&&<Notice text="عنوان السيرفر غير صحيح. راجع إعداد التطبيق."/>}
     {!supported&&<Notice text="افتح التطبيق على الهاتف لتسجيل الدخول. المتصفح مخصص للتجربة فقط."/>}
@@ -151,7 +151,7 @@ function Row({row, onVoid, onReceipt}){
 
 function Home({data,setPage}) {
   return <>
-    <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.muted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب'}</T></View>
+    <View style={s.hero}><T style={s.over}>إجمالي الأرصدة</T><T style={s.big}>{cash(data.total)}</T><T style={s.heroMuted}>{data.total===null?'يظهر الإجمالي بعد إدخال الأرصدة الافتتاحية الأربعة.':'الأرصدة الحالية لكل حساب'}</T></View>
     <View style={s.horizontal}><Button style={s.fill} title="إضافة حركة" onPress={()=>setPage('add')}/><Button style={s.fill} title="الأرصدة الافتتاحية" variant="secondary" onPress={()=>setPage('opening')}/></View>
     <Heading>الحسابات</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><View key={a.name||i} style={[s.card,s.account]}><T style={s.muted}>{a.name}</T><T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{cash(a.balance)}</T></View>)}</View>

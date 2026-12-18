@@ -71,7 +71,7 @@ export function newest(rows) {
   return rows.slice().reverse().sort((a,b) => b.date.localeCompare(a.date) || b.timestamp.localeCompare(a.timestamp));
 }
 export const ERROR_COPY = {
-  PASSWORD_POLICY:'اختار كلمة سر قوية من ٨ إلى ١٢٨ حرف. ممكن تستخدم عبارة طويلة سهلة تفتكرها.',
+  PASSWORD_POLICY:'اختار كلمة سر قوية من ١٢ إلى ١٢٨ حرف. ممكن تستخدم عبارة طويلة سهلة تفتكرها.',
   INVALID_USER:'راجع اسم المستخدم والاسم الظاهر.', USERNAME_IN_USE:'اسم المستخدم موجود بالفعل.', USER_INACTIVE:'الحساب موقوف.',
   OWNER_REQUIRED:'إدارة المستخدمين للمالك فقط.', CANNOT_MANAGE_SELF:'مش ممكن توقف حسابك أو تعيد تعيين كلمة سره من هنا.',
   AUTH_REQUIRED: 'الجلسة انتهت. سجّل الدخول من جديد.', INVALID_LOGIN: 'اسم المستخدم أو كلمة السر غير صحيحة.',

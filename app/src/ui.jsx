@@ -22,5 +22,5 @@ export function Notice({text,warning,onRetry}) {
     <T style={warning?s.warnText:s.alertText}>{text}</T>
     {onRetry && <Button variant="secondary" title="جرّب تاني" onPress={onRetry}/>}</View> : null;
 }
-export const Spinner = () => <ActivityIndicator accessibilityLabel="جارٍ التحميل" color={c.mint}/>;
+export const Spinner = ({color=c.mint}) => <ActivityIndicator accessibilityLabel="جارٍ التحميل" color={color}/>;
 export const cash = n => n == null ? '—' : new Intl.NumberFormat('ar-EG',{minimumFractionDigits:2,maximumFractionDigits:2}).format(n/100) + ' ج.م';
