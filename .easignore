@@ -1,0 +1,28 @@
+# EAS reads this file instead of every .gitignore, so it repeats .gitignore and adds to it.
+.env
+.env.*
+!.env.example
+/tls/
+/data/
+node_modules/
+/service-account.json
+/service-account-*.json
+/google-service-account*.json
+/credentials*.json
+/secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+/app/.expo/
+/app/dist/
+/app/android/
+/app/ios/
+*.apk
+*.aab
+*.jks
+/.git
+
+# Not part of the mobile build: the API server, its database setup and repo docs.
+/v2
+/src
