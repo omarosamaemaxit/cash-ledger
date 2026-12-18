@@ -57,5 +57,5 @@ try {
   }else{
     throw Error('Usage: admin.mjs bootstrap-owner <username> <display name> | set-password <username> | add-source <owner username> <source name>');
   }
-}catch(e){console.error(e.code==='PASSWORD_POLICY'?'Use a strong passphrase of 12 to 128 characters; avoid obvious or repeated passwords.':e.code||e.message);process.exitCode=1;}
+}catch(e){console.error(e.code==='PASSWORD_POLICY'?'Use a password of 8 to 128 characters; avoid obvious or repeated passwords.':e.code||e.message);process.exitCode=1;}
 finally{await pool.end();}

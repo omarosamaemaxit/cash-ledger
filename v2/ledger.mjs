@@ -33,7 +33,7 @@ export class PgLedger {
       const bucket='username:'+(u?.username??'_unknown');
       const prev=(await db.query('SELECT attempts,until_at FROM login_counters WHERE bucket=$1',[bucket])).rows[0];
       const count=prev&&+prev.until_at>now?prev:{attempts:0,until_at:new Date(now+windowMs)};
-      if(count.attempts>=6){const e=fail(429,'RATE_LIMITED');e.retryAfter=Math.ceil((+count.until_at-now)/1000);throw e;}
+      if(count.attempts>=5){const e=fail(429,'RATE_LIMITED');e.retryAfter=Math.ceil((+count.until_at-now)/1000);throw e;}
       await db.query(`INSERT INTO login_counters(bucket,attempts,until_at) VALUES($1,$2,$3)
         ON CONFLICT(bucket) DO UPDATE SET attempts=excluded.attempts,until_at=excluded.until_at`,[bucket,count.attempts+1,count.until_at]);
       return {u,bucket};

@@ -57,6 +57,10 @@ test('actual in-place migration retains ledger and actor, destroys old auth mate
 test('strong passphrases, fresh console bootstrap guard, scrypt storage, case-insensitive sign-in',async()=>{
   assert.equal(allowedPassword('password12345','omar'),false);
   assert.equal(allowedPassword('123456789012','omar'),false);
+  assert.equal(allowedPassword('omar1995','omar'),true);
+  assert.equal(allowedPassword('omar199','omar'),false);
+  assert.equal(allowedPassword('1234567','omar'),false);
+  assert.equal(allowedPassword('omar1995omar1995','omar'),true);
   assert.equal(allowedPassword(FIRST,'omar'),true);
   owner=await ledger.bootstrap({username:'Omar',name:'عمر',password:FIRST});assert.equal(owner.username,'omar');assert.equal(owner.role,'owner');
   await assert.rejects(ledger.bootstrap({username:'different',name:'Other',password:FIRST}),{code:'OWNER_ALREADY_EXISTS'});
@@ -82,8 +86,8 @@ test('owner can create; case-insensitive duplicates and all member account-manag
   await assert.rejects(ledger.deactivateUser(ownerToken,owner.id),{code:'CANNOT_MANAGE_SELF'});
 });
 
-test('wrong passwords commit six failed attempts; lockout, reset, deactivation and audit',async()=>{
-  for(let i=0;i<6;i++)await assert.rejects(ledger.login(i%2?'AHMED':'ahmed',WRONG),{code:'INVALID_LOGIN'});
+test('wrong passwords commit five failed attempts; lockout, reset, deactivation and audit',async()=>{
+  for(let i=0;i<5;i++)await assert.rejects(ledger.login(i%2?'AHMED':'ahmed',WRONG),{code:'INVALID_LOGIN'});
   await assert.rejects(ledger.login('ahmed',SECOND),{code:'RATE_LIMITED',retryAfter:900});
   await ledger.resetUser(ownerToken,member.id,{password:RESET});
   await assert.rejects(ledger.session(memberToken),{code:'AUTH_REQUIRED'});
@@ -130,7 +134,7 @@ test('HTTP route compatibility, no old auth endpoints; trusted proxy per-client 
   assert.deepEqual(await (await fetchAPI('/readyz')).json(),{ok:true,store:'postgres'});
   assert.equal((await fetchAPI('/v1/auth/options')).status,404);
   assert.equal((await fetchAPI('/v1/auth/activate',{body:{}})).status,404);
-  for(let i=0;i<12;i++)await fetchAPI('/v1/auth/login',{body:{username:'unknown',password:WRONG}});
+  for(let i=0;i<10;i++)await fetchAPI('/v1/auth/login',{body:{username:'unknown',password:WRONG}});
   const limited=await fetchAPI('/v1/auth/login',{body:{username:'omar',password:FIRST}});
   assert.equal(limited.status,429); assert.ok(+limited.headers.get('retry-after')>0);
   const r=await fetchAPI('/v1/auth/login',{ip:'198.51.100.9',body:{username:'omar',password:FIRST}});assert.equal(r.status,200);

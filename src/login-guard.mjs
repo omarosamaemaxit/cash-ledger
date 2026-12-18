@@ -3,7 +3,7 @@ import { isIP } from 'node:net';
 import { ApiError } from './state.mjs';
 
 const WINDOW = 900_000;
-const PER_CLIENT = 12;
+const PER_CLIENT = 10;
 const LIMIT = 4096;
 
 function normalize(raw) {

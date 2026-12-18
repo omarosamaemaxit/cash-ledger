@@ -21,7 +21,7 @@ function canonical(v) {
 const obvious=new Set(['password','password123','password1234','password12345','123456789012','qwerty123456','qwertyuiop123','letmein123456','adminadmin123','iloveyou1234','correcthorsebatterystaple','كلمةالمرور','كلمةالسر']);
 export function allowedPassword(v,username) {
   const n=canonical(v);
-  if(n===null||[...n].length<12||[...n.trim()].length===0)return false;
+  if(n===null||[...n].length<8||[...n.trim()].length===0)return false;
   const flat=n.trim().toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
   if(obvious.has(flat)||/^(.{1,5})\1+$/u.test(flat)||/^[0-9]+$/.test(flat)||/^(?:qwerty|asdfgh|password|passw0rd|123456|admin|letmein)[0-9!]*$/i.test(flat))return false;
   return !username || !(flat===username.replace(/[^a-z0-9]/g,'')||flat===username.replace(/[^a-z0-9]/g,'')+'123456789');
