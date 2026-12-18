@@ -15,7 +15,7 @@ export const palettes = {
     onGreenSoft:'#CDEBD9', tint:'#E4F2E9', title:'#FFFFFF',
     red:'#9E2B1F', redBg:'#FDECEA', redLine:'#F2C3BC',
     yellow:'#7A5B00', yellowBg:'#FFF6DA', yellowLine:'#E8D79A',
-    backdrop:'rgba(6,26,16,0.55)', status:'light',
+    backdrop:'rgba(6,26,16,0.55)', status:'dark',
   },
   dark: {
     base:'#0F1A15', panel:'#16241D', line:'#2E4438', text:'#ECF5EF', muted:'#A9BFB2',
@@ -32,7 +32,7 @@ function build(c, rtl) {
   const end = rtl ? 'left' : 'right';
   const row = rtl ? 'row-reverse' : 'row';
   return {
-    base:{ flex:1, backgroundColor:c.base, direction: rtl ? 'rtl' : 'ltr' }, shell:{ flex:1, backgroundColor:c.header },
+    base:{ flex:1, backgroundColor:c.base, direction: rtl ? 'rtl' : 'ltr' }, shell:{ flex:1, backgroundColor:c.surface },
     content:{ flex:1, backgroundColor:c.surface },
     frame:{ flex:1, width:'100%', maxWidth:610, alignSelf:'center' }, wideFrame:{ maxWidth:1020 },
     scroll:{ flexGrow:1, padding:18, paddingBottom:28, gap:14 }, wideScroll:{ paddingHorizontal:26, gap:16 },
