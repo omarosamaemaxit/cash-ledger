@@ -12,6 +12,10 @@ import { ThemeProvider, useTheme } from './theme';
 import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
 import { AccountsAdmin, ListsAdmin } from './Manage';
+import Recurring from './recurring-view';
+import { MonthlyChart } from './chart-view';
+import { shareStatementPdf } from './pdf';
+import { statementFilename, statementHtml } from './statement-html.mjs';
 import { ledgerWorkbook, todayStamp } from './export-ledger.js';
 import { emptyFilters, filterRows, filterTotals, hasFilters, monthStart, previousMonth, statementFor, yearStart } from './report.mjs';
 import { saveWorkbook } from './save-file.js';
@@ -156,9 +160,15 @@ function LedgerApp() {
     const draw=++epoch.current;
     setBusy(true);setNotice('');
     try {
-      const [accounts, transactions]=await Promise.all([api.accounts(token),api.transactions(token)]);
+      const [accounts, transactions, rules]=await Promise.all([
+        api.accounts(token),
+        api.transactions(token),
+        // A server older than this release answers 404 here. That means "no recurring rules yet",
+        // not a failed sync, so the rest of the ledger still loads.
+        api.rules(token).then(r=>r.rules).catch(e=>{if(e.code==='NOT_FOUND')return null;throw e;}),
+      ]);
       if(epoch.current===draw){
-        const fresh={...accounts,rows:newest(transactions.rows),skipped:transactions.skipped};
+        const fresh={...accounts,rows:newest(transactions.rows),skipped:transactions.skipped,rules};
         const at=new Date().toISOString();
         setData(fresh);setLastSync(at);setOnline(true);
         // The cache is what lets the list and the balances open with no network next time.
@@ -328,9 +338,10 @@ function LedgerApp() {
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
-          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onEdit={openPending}/>}
+          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending}/>}
           {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
           {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
+          {page==='recurring' && <Recurring rules={view.rules} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} api={api} token={token} run={run} role={who?.role} onChanged={updated} onBack={back}/>}
           {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
           {page==='add' && <Add accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
@@ -452,6 +463,7 @@ function Row({row, onVoid, onReceipt, onEdit, onDelete}){
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
+    {row.recurring&&!pending?<T style={[s.badge,{alignSelf:'flex-start'}]}>{t('row.recurring')}</T>:null}
     <T style={s.label}>{row.account}</T>
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
     <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
@@ -465,11 +477,14 @@ function Row({row, onVoid, onReceipt, onEdit, onDelete}){
   </View>;
 }
 
-function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onEdit}) {
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurring,onEdit}) {
   const {s,t,money,count}=useTheme();
   const canWrite=role!=='viewer';
   const waiting=data.rows.filter(r=>r.pending&&!r.rejected);
   const net=waiting.reduce((n,r)=>n+(r.kind==='in'?r.cents:-r.cents),0);
+  // Rules the server does not know yet come back as null; the button says so plainly.
+  const rules=data.rules;
+  const running=Array.isArray(rules)?rules.filter(r=>r.active).length:0;
   return <>
     <View style={s.hero}><T style={s.over}>{t('home.total')}</T><T style={s.big}>{money(data.total)}</T><T style={s.heroMuted}>{data.total===null?t('home.totalPending'):t('home.totalHint')}</T>
       {waiting.length>0&&<T style={s.heroMuted}>{t('offline.pending',{n:count(waiting.length)})}</T>}
@@ -477,7 +492,10 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onEdit}) 
     </View>
     {canWrite&&<View style={s.horizontal}><Button style={s.fill} title={t('home.addEntry')} onPress={onAdd}/><Button style={s.fill} title={t('home.opening')} variant="secondary" onPress={onOpening}/></View>}
     {!canWrite&&<Notice warning text={t('home.readOnly')}/>}
-    {data.accounts.length>0&&<Button title={t('home.statement')} variant="secondary" onPress={onStatement}/>}
+    {data.accounts.length>0&&<View style={[s.horizontal,s.wrap]}>
+      <Button title={t('home.statement')} variant="secondary" onPress={onStatement}/>
+      <Button title={Array.isArray(rules)&&running?t('home.recurringCount',{n:count(running)}):t('home.recurring')} variant="secondary" onPress={onRecurring}/>
+    </View>}
     {data.accounts.length===0&&<Notice warning text={t('accounts.empty')}/>}
     <Heading>{t('home.accounts')}</Heading>
     <View style={s.grid}>{data.accounts.map((a,i)=><Pressable key={a.name||i} accessibilityRole="button" accessibilityLabel={a.name} onPress={()=>a.name&&onOpen(a.name)} style={({pressed})=>[s.card,s.account,wide&&s.accountWide,pressed&&s.pressed]}>
@@ -485,6 +503,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onEdit}) 
       <T style={[s.label,a.balance!=null&&a.balance<0?s.out:s.in]}>{money(a.balance)}</T>
       <T style={s.small}>{t('account.open')}</T>
     </Pressable>)}</View>
+    <MonthlyChart rows={data.rows}/>
     <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
     {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
@@ -605,7 +624,7 @@ function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onDel
 // oldest first with the balance after each one, and the balance it ended with. It reads the same
 // accounts and entries as the rest of the app, which is why it opens with no network too.
 function Statement({name,data,wide,onBack,onExport,exportBusy,exportNote}) {
-  const {s,t,money,count}=useTheme();
+  const {s,t,money,count,lang}=useTheme();
   const today=cairoDate();
   const accounts=data.accounts.filter(a=>a.name);
   const [account,setAccount]=useState(name||(accounts[0]?accounts[0].name:''));
@@ -618,6 +637,19 @@ function Statement({name,data,wide,onBack,onExport,exportBusy,exportNote}) {
   const span=from&&to?t('statement.span',{from,to}):from?t('statement.fromOnly',{from}):to?t('statement.toOnly',{to}):'';
   const subtitle=span?t('statement.closingLabel')+' · '+span:t('statement.closingLabel');
   const pick=range=>{setFrom(range.from);setTo(range.to);};
+  // The same statement as a PDF, printed on the phone and handed to the share sheet, which is how
+  // it reaches WhatsApp. It needs no network: the page is built from what is already on screen.
+  const [pdfBusy,setPdfBusy]=useState(''), [pdfNote,setPdfNote]=useState('');
+  async function sharePdf(){
+    if(pdfBusy||!account||badRange)return;
+    setPdfBusy('pdf');setPdfNote('');
+    try{
+      const html=statementHtml({lang,account,from,to,result,pending:waiting,today:todayStamp()});
+      const out=await shareStatementPdf({html,filename:statementFilename({account,from,to,today:todayStamp(),lang})});
+      setPdfNote(out.delivered?'pdf.done':'pdf.unavailable');
+    }catch(e){setPdfNote('pdf.failed');}
+    finally{setPdfBusy('');}
+  }
   return <>
     <View style={[s.horizontal,s.spread]}><Heading>{t('statement.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
     <T style={s.muted}>{t('statement.hint')}</T>
@@ -646,8 +678,12 @@ function Statement({name,data,wide,onBack,onExport,exportBusy,exportNote}) {
       <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.out')}</T><T style={[s.label,s.out]}>{money(result.outCents)}</T></View>
       <View style={[s.card,s.account,wide&&s.accountWide]}><T style={s.muted}>{t('statement.count')}</T><T style={s.label}>{count(result.count)}</T></View>
     </View>
-    <Button title={exportBusy?t('export.busy'):t('statement.export')} variant="secondary" disabled={Boolean(exportBusy)||!account||badRange} onPress={()=>onExport({account,from,to,statement:true})}/>
+    <View style={[s.horizontal,s.wrap]}>
+      <Button title={exportBusy?t('export.busy'):t('statement.export')} variant="secondary" disabled={Boolean(exportBusy)||!account||badRange} onPress={()=>onExport({account,from,to,statement:true})}/>
+      <Button title={pdfBusy?t('pdf.busy'):t('statement.pdf')} variant="secondary" disabled={Boolean(pdfBusy)||!account||badRange} onPress={sharePdf}/>
+    </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
+    {pdfNote?<Notice warning text={t(pdfNote)}/>:null}
     <Heading>{t('statement.movements')}</Heading>
     {result.beforeCount>0?<T style={s.small}>{t('statement.before',{n:count(result.beforeCount)})}</T>:null}
     {result.movements.length?result.movements.map((row,i)=><StatementRow key={row.id||i} row={row} money={money}/>):<View style={s.card}><T style={s.muted}>{t('statement.empty')}</T></View>}
@@ -660,7 +696,7 @@ function StatementRow({row,money}) {
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
-    <View style={[s.horizontal,s.spread]}><T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}</T><T style={s.small}>{t('statement.running')}: {money(row.running)}</T></View>
+    <View style={[s.horizontal,s.spread]}><T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.recurring?` · ${t('row.recurring')}`:''}</T><T style={s.small}>{t('statement.running')}: {money(row.running)}</T></View>
   </View>;
 }
 

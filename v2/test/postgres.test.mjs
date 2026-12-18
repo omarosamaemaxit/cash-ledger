@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect,migrate,digest,tx } from '../db.mjs';
 import { PgLedger } from '../ledger.mjs';
+import { postDue } from '../recurring.mjs';
 import { DiskReceipts } from '../../src/state.mjs';
 import { httpServer } from '../../src/http.mjs';
 import { trustedPeers } from '../../src/login-guard.mjs';
@@ -192,6 +193,89 @@ test('a member and a viewer cannot change accounts, lists or delete an entry',as
   // A member can still record an entry that uses a label from the list.
   await ledger.add(workerToken,{id:randomUUID(),cents:900,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'',images:[]});
   assert.ok((await ledger.transactions(ownerToken)).rows.some(r=>r.source==='بوفيه'));
+});
+
+test('recurring rules post themselves from the server, once per month, and stop with their account',async()=>{
+  const accounts=await ledger.accounts(ownerToken);
+  const account=accounts.accounts[0].name;
+  const id=randomUUID();
+  // Written on 2026-12-18 for the 1st: its first posting is January, not a back-dated December.
+  await ledger.addRule(ownerToken,{id,kind:'out',cents:500000,day:1,account,source:'إيجار',note:'إيجار المخزن'});
+  assert.ok(!(await ledger.transactions(ownerToken)).rows.some(r=>r.recurring));
+  const january=Date.parse('2027-01-01T09:00:00Z');
+  const first=await postDue(pool,{now:january});
+  assert.equal(first.posted,1);
+  const posted=(await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring);
+  assert.equal(posted.length,1);
+  assert.equal(posted[0].date,'2027-01-01');
+  assert.equal(posted[0].cents,500000);
+  assert.equal(posted[0].account,account);
+  assert.equal(posted[0].source,'إيجار');
+  assert.equal(posted[0].by,'');
+  // A second pass the same day posts nothing: one entry per rule per month.
+  assert.equal((await postDue(pool,{now:january})).posted,0);
+  assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring).length,1);
+  const listed=(await ledger.rules(ownerToken)).rules;
+  assert.equal(listed.length,1);
+  assert.equal(listed[0].lastPosted,'2027-01-01');
+  assert.equal(listed[0].active,true);
+
+  // Pausing stops it; resuming posts the month it is due in.
+  await ledger.setRule(ownerToken,id,{active:false});
+  assert.equal((await postDue(pool,{now:Date.parse('2027-02-02T09:00:00Z')})).posted,0);
+  await ledger.setRule(ownerToken,id,{active:true});
+  assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring).length,2);
+
+  // Deleting the rule keeps what it already recorded, marked as recurring.
+  await ledger.deleteRule(ownerToken,id);
+  assert.deepEqual((await ledger.rules(ownerToken)).rules,[]);
+  assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring).length,2);
+
+  // The account goes away: the rule stops itself and says why, instead of failing every pass.
+  const spare=await ledger.createAccount(ownerToken,{name:'حساب متكرر',opening:0});
+  const orphan=randomUUID();
+  await ledger.addRule(ownerToken,{id:orphan,kind:'in',cents:2500,day:10,account:spare.account.name,source:'تحويل',note:''});
+  await ledger.deleteAccount(ownerToken,spare.account.name);
+  const after=await postDue(pool,{now:Date.parse('2027-02-10T09:00:00Z')});
+  assert.equal(after.paused,1);
+  const stopped=(await ledger.rules(ownerToken)).rules.find(r=>r.id===orphan);
+  assert.equal(stopped.active,false);
+  assert.equal(stopped.pausedReason,'account_deleted');
+  assert.equal(stopped.accountGone,true);
+  await assert.rejects(ledger.setRule(ownerToken,orphan,{active:true}),{code:'RULE_ACCOUNT_GONE'});
+
+  // With ledger writes disabled the rules wait instead of posting into a closed ledger.
+  assert.deepEqual(await postDue(pool,{now:Date.parse('2027-03-01T09:00:00Z'),writes:false}),{skipped:'WRITES_DISABLED',rules:0,posted:0,paused:0,missed:0});
+
+  // Rules are the owner's, like the accounts and the two lists.
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  await assert.rejects(ledger.addRule(workerToken,{id:randomUUID(),kind:'out',cents:100,day:1,account,source:'',note:'x'}),{code:'OWNER_ONLY'});
+  await assert.rejects(ledger.addRule(readerToken,{id:randomUUID(),kind:'out',cents:100,day:1,account,source:'',note:'x'}),{code:'ROLE_READ_ONLY'});
+  await assert.rejects(ledger.addRule(ownerToken,{id:randomUUID(),kind:'out',cents:100,day:32,account,source:'',note:'x'}),{code:'INVALID_RULE'});
+  await assert.rejects(ledger.addRule(ownerToken,{id:randomUUID(),kind:'in',cents:100,day:1,account,source:'',note:'x'}),{code:'INVALID_RULE'});
+  await assert.rejects(ledger.addRule(ownerToken,{id:randomUUID(),kind:'in',cents:100,day:1,account:'لا يوجد',source:'تحويل',note:''}),{code:'ACCOUNT_UNKNOWN'});
+  await assert.rejects(ledger.addRule(ownerToken,{id:randomUUID(),kind:'in',cents:100,day:1,account,source:'غير موجود',note:''}),{code:'INVALID_ACCOUNT_OR_SOURCE'});
+  assert.equal((await ledger.rules(workerToken)).rules.length>=0,true);
+});
+
+test('the recurring routes are served and a signed-out caller gets nothing',async t=>{
+  const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'));
+  const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
+  t.after(()=>new Promise(r=>service.close(r)));
+  const base='http://127.0.0.1:'+service.address().port;
+  const call=(path,{method='GET',body,token}={})=>fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  assert.equal((await call('/v1/recurring')).status,401);
+  const list=await call('/v1/recurring',{token:ownerToken});
+  assert.equal(list.status,200);
+  assert.ok(Array.isArray((await list.json()).rules));
+  const account=(await ledger.accounts(ownerToken)).accounts[0].name;
+  const created=await call('/v1/recurring',{method:'POST',token:ownerToken,body:{id:randomUUID(),kind:'out',cents:1000,day:15,account,source:'',note:'حركة متكررة'}});
+  assert.equal(created.status,201);
+  const rid=(await created.json()).id;
+  assert.equal((await call('/v1/recurring/'+rid,{method:'PATCH',token:ownerToken,body:{active:false}})).status,200);
+  assert.equal((await call('/v1/recurring/'+rid,{method:'DELETE',token:ownerToken})).status,200);
+  assert.equal((await call('/v1/recurring/'+rid,{method:'DELETE',token:ownerToken})).status,404);
 });
 
 test('HTTP route compatibility, no old auth endpoints; trusted proxy per-client 429 and logout',async t=>{

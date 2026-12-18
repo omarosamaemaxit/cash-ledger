@@ -53,7 +53,7 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
     if (demoOrigin && req.headers.origin === demoOrigin) {
       res.setHeader('access-control-allow-origin', demoOrigin);
       res.setHeader('access-control-allow-headers', 'authorization, content-type');
-      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, DELETE, OPTIONS');
+      res.setHeader('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     }
     const path = req.url?.split('?')[0];
@@ -102,6 +102,18 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       const categoryRoute = /^\/v1\/categories\/(in|out)\/([^/]+)$/.exec(path ?? '');
       if (method === 'DELETE' && categoryRoute) return send(res, 200, await ledger.deleteCategory(token, categoryRoute[1], decode(categoryRoute[2])));
       if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token,{includeVoided:new URLSearchParams(req.url?.split('?')[1]??'').get('include_voided')==='1'}));
+      // Recurring rules: read for anyone signed in, changed by the owner only.
+      if (method === 'GET' && path === '/v1/recurring') return send(res, 200, await ledger.rules(token));
+      if (method === 'POST' && path === '/v1/recurring') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 201, await ledger.addRule(token, await readJSON(req, 8192)));
+      }
+      const ruleRoute = /^\/v1\/recurring\/([^/]+)$/.exec(path ?? '');
+      if (ruleRoute && method === 'PATCH') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.setRule(token, ruleRoute[1], await readJSON(req, 4096)));
+      }
+      if (ruleRoute && method === 'DELETE') return send(res, 200, await ledger.deleteRule(token, ruleRoute[1]));
       if (method === 'PUT' && path === '/v1/accounts/opening-balance') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 200, await ledger.setOpening(token, await readJSON(req, 8192)));

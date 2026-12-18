@@ -1,8 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../src/state.mjs';
-import { cents } from '../src/ledger-primitives.mjs';
+import { MAX_CENTS, cents } from '../src/ledger-primitives.mjs';
 import { accountRows, authLock, digest, safeInteger, totalOf, tx, writeLock } from './db.mjs';
-import { isJpeg, txId, validateAdd } from './format.mjs';
+import { cairoDay, isJpeg, txId, validateAdd } from './format.mjs';
+import { postDue } from './recurring.mjs';
 import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs';
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -188,9 +189,10 @@ export class PgLedger {
     // Voided rows stay out of the app's list unless the caller asks for the full ledger, as the export does.
     const result=await this.pool.query(`SELECT t.id,to_char(t.booking_date,'YYYY-MM-DD') AS date,t.kind,t.amount_cents,a.name AS account,
       t.source_name,t.note,t.recorded_by,t.recorded_at,(t.voided_at IS NOT NULL) AS voided,
+      (t.recurring_rule_id IS NOT NULL) AS recurring,
       (SELECT count(*) FROM receipts r WHERE r.transaction_id=t.id)::int AS receipts
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
-    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts,voided:t.voided})),skipped:0};
+    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts,voided:t.voided,recurring:t.recurring})),skipped:0};
   }
   async #write(v,op,{ownerOnly=false,code='ROLE_CANNOT_VOID'}={}) {
     return tx(this.pool,async db=>{
@@ -342,5 +344,81 @@ export class PgLedger {
     const bytes=await this.receipts.read(r.storage_id);
     if(!isJpeg(bytes)||bytes.length!==r.byte_size||digest(bytes)!==r.sha256)throw fail(503,'RECEIPT_STORAGE_ERROR');
     return bytes;
+  }
+  // ---- Recurring entries: a rule the server posts on its day ----
+  // What a rule must carry, checked the way an entry is: a real amount, a day the month can have,
+  // and a source for money in. Money out may name a reason, exactly like an entry.
+  #rule(x) {
+    const id = typeof x?.id === 'string' ? x.id : '';
+    if (!txId(id)) throw fail(400, 'INVALID_RULE');
+    const kind = x?.kind === 'in' ? 'in' : x?.kind === 'out' ? 'out' : null;
+    const amount = Number.isSafeInteger(x?.cents) ? x.cents : null;
+    const day = Number.isInteger(x?.day) ? x.day : null;
+    const note = typeof x?.note === 'string' ? x.note : '';
+    const source = typeof x?.source === 'string' ? x.source.trim() : '';
+    const account = typeof x?.account === 'string' ? x.account.trim() : '';
+    if (!kind || amount === null || amount < 1 || amount > MAX_CENTS || day === null || day < 1 || day > 31 ||
+      note.length > 500 || source.length > 100) throw fail(400, 'INVALID_RULE');
+    if (kind === 'in' && !source) throw fail(400, 'INVALID_RULE');
+    if (kind === 'out' && !source && !note.trim()) throw fail(400, 'INVALID_RULE');
+    return { id, kind, cents: amount, day, note, source, account };
+  }
+  // Rules are the owner's, like the accounts and the two lists: they move money with nobody there.
+  async rules(v) {
+    await this.session(v);
+    const rows = (await this.pool.query(`SELECT r.id,r.kind,r.amount_cents,r.account_name AS account,r.source_name AS source,r.note,
+      r.day_of_month,r.active,r.paused_reason,r.missed_months,r.created_label,r.created_user_id,
+      to_char(r.last_posted_period,'YYYY-MM-DD') AS last_posted,to_char(r.created_on,'YYYY-MM-DD') AS created_on,
+      r.created_at,(r.account_id IS NULL) AS account_gone
+      FROM recurring_rules r ORDER BY r.created_on,r.id`)).rows;
+    return { rules: rows.map(r => ({
+      id: r.id, kind: r.kind, cents: safeInteger(r.amount_cents), account: r.account, source: r.source, note: r.note,
+      day: r.day_of_month, active: r.active, pausedReason: r.paused_reason, missed: r.missed_months,
+      lastPosted: r.last_posted, createdOn: r.created_on, createdAt: r.created_at.toISOString(),
+      accountGone: r.account_gone,
+    })) };
+  }
+  async addRule(v, x) {
+    const input = this.#rule(x);
+    if (!input.account) throw fail(400, 'ACCOUNT_UNKNOWN');
+    await this.#write(v, async (db, u) => {
+      const account = (await db.query('SELECT id,name FROM accounts WHERE name=$1', [input.account])).rows[0];
+      if (!account) throw fail(400, 'ACCOUNT_UNKNOWN');
+      // Money in must name a source from that list, the same rule the entry form follows.
+      if (input.kind === 'in' && !(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2', [input.source, 'in'])).rowCount)
+        throw fail(400, 'INVALID_ACCOUNT_OR_SOURCE');
+      const now = this.clock();
+      await db.query(`INSERT INTO recurring_rules(id,kind,amount_cents,account_id,account_name,source_name,note,day_of_month,active,created_user_id,created_label,created_on,created_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,true,$9,$10,$11,$12)`,
+        [input.id, input.kind, input.cents, account.id, account.name, input.source, input.note, input.day,
+          u.id, u.display_name, cairoDay(now), new Date(now)]);
+      return input.id;
+    }, { ownerOnly: true, code: 'OWNER_ONLY' });
+    // A rule written on the day it is due posts now, so the app shows the entry it promised.
+    await postDue(this.pool, { now: this.clock(), writes: this.writes }).catch(() => {});
+    return { ok: true, id: input.id };
+  }
+  async setRule(v, id, x) {
+    if (!txId(id)) throw fail(400, 'INVALID_RULE');
+    if (typeof x?.active !== 'boolean') throw fail(400, 'INVALID_RULE');
+    await this.#write(v, async db => {
+      const rule = (await db.query('SELECT id,account_id FROM recurring_rules WHERE id=$1', [id])).rows[0];
+      if (!rule) throw fail(404, 'NOT_FOUND');
+      // A rule whose account was deleted cannot be switched back on until the account is back.
+      if (x.active && rule.account_id === null) throw fail(409, 'RULE_ACCOUNT_GONE');
+      await db.query('UPDATE recurring_rules SET active=$2,paused_reason=$3 WHERE id=$1', [id, x.active, x.active ? null : 'paused']);
+      return true;
+    }, { ownerOnly: true, code: 'OWNER_ONLY' });
+    if (x.active) await postDue(this.pool, { now: this.clock(), writes: this.writes }).catch(() => {});
+    return { ok: true, id, active: x.active };
+  }
+  async deleteRule(v, id) {
+    if (!txId(id)) throw fail(400, 'INVALID_RULE');
+    await this.#write(v, async db => {
+      // The entries it already posted stay, marked as recurring: the rule is gone, what it recorded is not.
+      if (!(await db.query('DELETE FROM recurring_rules WHERE id=$1', [id])).rowCount) throw fail(404, 'NOT_FOUND');
+      return true;
+    }, { ownerOnly: true, code: 'OWNER_ONLY' });
+    return { ok: true, id };
   }
 }

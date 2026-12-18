@@ -25,6 +25,29 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### Recurring entries, a monthly chart and a PDF statement (mobile 1.9.0)
+
+Three additions he picked:
+
+- **Recurring entries.** A rule carries the amount, the account, the reason and the day of the month,
+  and the API posts it on that day. The poster runs inside the `api` container, so it happens whether
+  or not his phone is on. A rule never posts before the day it was written; a day the month does not
+  have posts on that month's last day; a rule whose account was deleted stops itself and says so on
+  the rule. A late pass only writes into this month and the one before it, and counts anything older
+  as missed on the rule instead of changing a month he has already read. One entry per rule per month
+  is held by a unique index, so a restart or a second pass cannot double-post. Rules are the owner's
+  to write, like accounts and the two lists. The planning is `v2/recurring.mjs` on the server and
+  `app/src/recurring.mjs` on the phone, each covered by its own test.
+- **A monthly chart.** Money in beside money out for the last twelve months, computed from the rows
+  the app already holds, so it opens offline. It follows the palette colour and the light/dark and
+  Arabic/English settings. The arithmetic is `app/src/chart.mjs`.
+- **The statement as a PDF.** The statement screen prints itself to a PDF on the phone and hands it to
+  the system share sheet, which is how it reaches WhatsApp. `app/src/statement-html.mjs` builds the
+  page and `expo-print` prints it; it carries the account, the period, the opening and closing
+  balances, and every movement with the balance after it. It needs no network.
+
+This release needs the server: migration 006 and the poster. See the API README for the redeploy.
+
 ### Statement for a period, search and filters (mobile 1.7.0)
 
 The app can now print a statement for one account and one period: the balance it started with,

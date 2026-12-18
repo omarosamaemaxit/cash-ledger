@@ -64,3 +64,19 @@ test('accounts, entry lists and a real delete use the routes the server serves',
     ['/v1/transactions/0b7d6f2e-1c3a-4d5e-8f90-112233445566','DELETE','Bearer fixture',undefined],
   ]);
 });
+
+test('recurring rules use the routes the server serves',async()=>{
+  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
+  const id='0b7d6f2e-1c3a-4d5e-8f90-112233445566';
+  const body={id,kind:'out',cents:500000,day:1,account:'الخزنة',source:'إيجار',note:''};
+  await a.rules('fixture');
+  await a.addRule('fixture',body);
+  await a.setRule('fixture',id,false);
+  await a.removeRule('fixture',id);
+  assert.deepEqual(calls,[
+    ['/v1/recurring','GET','Bearer fixture',undefined],
+    ['/v1/recurring','POST','Bearer fixture',JSON.stringify(body)],
+    ['/v1/recurring/'+id,'PATCH','Bearer fixture',JSON.stringify({active:false})],
+    ['/v1/recurring/'+id,'DELETE','Bearer fixture',undefined],
+  ]);
+});

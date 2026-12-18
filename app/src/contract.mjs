@@ -89,6 +89,11 @@ export function apiFor(cfg, fetcher = fetch) {
     removeAccount: (token, name) => request('/v1/accounts/' + encodeURIComponent(name), { method: 'DELETE', token }),
     addCategory: (token, kind, name) => request('/v1/categories', { method: 'POST', token, body: { kind, name } }),
     removeCategory: (token, kind, name) => request('/v1/categories/' + kind + '/' + encodeURIComponent(name), { method: 'DELETE', token }),
+    // Recurring rules: read by anyone signed in, written by the owner.
+    rules: token => request('/v1/recurring', { token }),
+    addRule: (token, body) => request('/v1/recurring', { method: 'POST', token, body }),
+    setRule: (token, id, active) => request('/v1/recurring/' + encodeURIComponent(id), { method: 'PATCH', token, body: { active } }),
+    removeRule: (token, id) => request('/v1/recurring/' + encodeURIComponent(id), { method: 'DELETE', token }),
     receiptURL: (id, ix) => cfg.url + '/v1/transactions/' + encodeURIComponent(id) + '/receipts/' + ix,
   };
 }

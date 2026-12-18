@@ -2,6 +2,7 @@ import { once } from 'node:events';
 import { isAbsolute } from 'node:path';
 import { connect, migrate } from './db.mjs';
 import { PgLedger } from './ledger.mjs';
+import { startRecurringPoster } from './recurring.mjs';
 import { DiskReceipts } from '../src/state.mjs';
 import { httpServer } from '../src/http.mjs';
 import { trustedPeers } from '../src/login-guard.mjs';
@@ -15,10 +16,12 @@ try {
   const proxies=trustedPeers(e.TRUSTED_PROXY_IPS);
   await migrate(pool);
   const ledger=new PgLedger({pool,receipts,writes:e.ENABLE_WRITES==='true'});
+  // Recurring rules post from here, on the server, so they happen whether his phone is on or not.
+  const stopPoster=startRecurringPoster({pool,writes:ledger.writes,log:console});
   service=httpServer(ledger,console,undefined,undefined,proxies);
   const listening=once(service,'listening');service.listen(port,host);await listening;
   console.log(`Cash Ledger v2 on Postgres at ${host}:${port}; writes ${ledger.writes?'enabled':'disabled'}`);
-  for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>service.close(()=>pool.end()));
+  for(const signal of ['SIGTERM','SIGINT'])process.once(signal,()=>{stopPoster();service.close(()=>pool.end());});
 } catch(error) {
   console.error(JSON.stringify({error:error.message==='CONFIG_INVALID'?'CONFIG_INVALID':'STARTUP_FAILED',dbCode:error.code}));
   await pool.end();process.exitCode=1;

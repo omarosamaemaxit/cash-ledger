@@ -62,6 +62,48 @@ curl -fsS http://127.0.0.1:6100/readyz
 
 The 1.6.0 app needs this server. Against an older API the accounts and lists screens answer with a message that the server has to be updated first; recording entries, the offline queue and the rest keep working.
 
+## Recurring entries, the monthly chart and a PDF statement (mobile 1.9.0)
+
+The owner writes a rule in the app: amount, account, reason, and the day of the month. The API posts
+it on that day from inside the `api` container, so a rule posts while his phone is off — no cron
+entry, no extra service. Migration 006 adds `recurring_rules` and two columns on `transactions`
+(`recurring_rule_id`, `recurring_period`) with a unique index on the pair, so one rule can post at
+most one entry per month whatever happens to the process.
+
+What the poster does with the awkward cases:
+
+- **A rule written after its day.** It starts next month. A rule never back-dates an entry to before
+  the day it was written.
+- **A month with no such day.** The 31st in February posts on the 28th (29th in a leap year).
+- **A closed month.** A late pass writes only into this month and the one before it. Anything older
+  is counted in `missed_months` on the rule and shown in the app, rather than quietly changing a
+  month he has already read.
+- **A deleted account.** The rule's foreign key clears itself, the rule switches itself off with
+  `paused_reason='account_deleted'`, and the app says why. Switching it back on is refused until an
+  account exists again.
+- **Writes disabled.** With `V2_ENABLE_WRITES=false` the ledger is closed: rules wait for the next
+  pass instead of posting into it.
+
+Rules are the owner's, like accounts and the two lists; a member or a viewer can read them and cannot
+change them. Deleting a rule keeps the entries it already posted, marked as recurring.
+
+The chart and the PDF statement are computed on the phone from what the API already returns, so they
+add nothing to the server.
+
+Upgrade an existing deployment the same way, with a backup first. Migration 006 runs on startup inside
+a transaction and only adds tables, columns and an index.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+The 1.9.0 app needs this server for the recurring screen. Against an older API that screen says the
+server has to be updated first; the statement, the chart, the filters and the offline queue keep
+working, because the app treats the missing route as "no rules yet" rather than a failed sync.
+
 ## Test, then switch
 
 1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with four blank account openings and no transactions. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
@@ -72,7 +114,7 @@ Use nginx to terminate TLS. Restrict direct access to port 6100. Set `V2_TRUSTED
 
 ## API contracts and audit
 
-Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
+Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Recurring rules: `GET /v1/recurring` for anyone signed in, and owner-only `POST /v1/recurring` with `id`, `kind`, `cents`, `account`, `source`, `note` and `day`, `PATCH /v1/recurring/:id` with `active`, and `DELETE /v1/recurring/:id`. Each transaction row now also carries `recurring`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
 
 ## Daily backups and restore
 
