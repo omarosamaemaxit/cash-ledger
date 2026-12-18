@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createTLS } from 'node:https';
 import { ApiError } from './state.mjs';
 import { LoginGuard } from './login-guard.mjs';
+import { PRIVACY_HTML } from './privacy.mjs';
 
 const MEG = 1024 * 1024;
 function send(res, status, data) {
@@ -9,6 +10,19 @@ function send(res, status, data) {
   const text = JSON.stringify(data);
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'content-length': Buffer.byteLength(text) });
   res.end(text);
+}
+// Static policy page: no JSON envelope, no store, no tracking. Cached briefly and locked down by CSP.
+function sendHTML(res, html, head) {
+  if (res.destroyed) return;
+  const body = Buffer.from(html, 'utf8');
+  res.writeHead(200, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': body.length,
+    'cache-control': 'public, max-age=600',
+    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'referrer-policy': 'no-referrer',
+  });
+  res.end(head ? undefined : body);
 }
 function bearer(req) { return /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]; }
 async function readJSON(req, max) {
@@ -43,6 +57,7 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
     const path = req.url?.split('?')[0];
     const method = req.method, token = bearer(req);
     try {
+      if ((method === 'GET' || method === 'HEAD') && (path === '/privacy' || path === '/privacy/')) return sendHTML(res, PRIVACY_HTML, method === 'HEAD');
       if (method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
       if (method === 'GET' && path === '/readyz' && ledger.ready) {
         try { await ledger.ready(); } catch { throw new ApiError(503, 'NOT_READY'); }
