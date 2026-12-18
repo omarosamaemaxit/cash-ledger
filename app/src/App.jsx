@@ -15,7 +15,7 @@ import { AccountsAdmin, ListsAdmin } from './Manage';
 import { ledgerWorkbook, todayStamp } from './export-ledger.js';
 import { emptyFilters, filterRows, filterTotals, hasFilters, monthStart, previousMonth, statementFor, yearStart } from './report.mjs';
 import { saveWorkbook } from './save-file.js';
-import { Button, Field, Heading, Notice, Picks, Spinner, T } from './ui';
+import { Button, Field, Heading, Notice, Palette, Picks, Spinner, T } from './ui';
 
 const key = 'cashLedger.biometricSession.v3', marker = 'cashLedger.biometricMarker.v3';
 const webDemo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_WEB_DEMO === 'true';
@@ -57,7 +57,7 @@ export default function App() {
 
 function Shell() {
   const {s,c}=useTheme();
-  return <SafeAreaProvider><SafeAreaView style={s.shell} edges={['top','bottom','left','right']}><StatusBar style={c.status}/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
+  return <SafeAreaProvider><SafeAreaView style={s.shell} edges={['top','bottom','left','right']}><StatusBar style={c.status} backgroundColor={c.header}/><LedgerApp/></SafeAreaView></SafeAreaProvider>;
 }
 
 function LedgerApp() {
@@ -795,7 +795,7 @@ function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDisca
 }
 
 function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer,data,onChanged,onAccountDeleted}) {
-  const {s,t,mode,setMode,lang,setLang}=useTheme();
+  const {s,t,mode,setMode,lang,setLang,accent,setAccent}=useTheme();
   const [confirmServer,setConfirmServer]=useState(false);
   const roleLabel = who?.role==='owner'?t('users.owner'):who?.role==='member'?t('users.member'):t('users.viewer');
   const accountCard = <View style={s.card}>
@@ -808,6 +808,7 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
   const appearanceCard = <View style={s.card}>
     <Heading>{t('settings.appearance')}</Heading>
     <Picks title={t('settings.theme')} value={mode} onSelect={setMode} options={[{id:'light',name:t('settings.light')},{id:'dark',name:t('settings.dark')},{id:'system',name:t('settings.system')}]}/>
+    <Palette title={t('settings.palette')} hint={t('settings.paletteHint')} value={accent} onSelect={setAccent}/>
     <Picks title={t('settings.language')} value={lang} onSelect={setLang} options={[{id:'ar',name:t('settings.arabic')},{id:'en',name:t('settings.english')}]}/>
   </View>;
   const exportCard = <View style={s.card}>

@@ -21,6 +21,25 @@ export function Picks({title, options, value, onSelect}) {
     {options.map(o=><Button key={o.id} title={o.name} variant="secondary" selected={value===o.id} onPress={()=>onSelect(o.id)}/>)}
   </View></View>;
 }
+// Preset colours, shown as the accent they paint the app with, so the choice is visible before it is made.
+export function Palette({title, hint, value, onSelect}) {
+  const {c,s,t,resolved,accents}=useTheme();
+  return <View style={s.field}>
+    <T style={s.label}>{title}</T>
+    {hint ? <T style={s.small}>{hint}</T> : null}
+    <View style={[s.horizontal,s.wrap]} accessibilityRole="radiogroup">
+      {accents.map(a=>{const tone=a[resolved==='dark'?'dark':'light'];const on=value===a.id;return (
+        <Pressable key={a.id} accessibilityRole="radio" accessibilityState={{selected:on}} accessibilityLabel={t(a.name)}
+          onPress={()=>onSelect(a.id)} style={[s.swatchWrap,on&&s.swatchOn]}>
+          <View style={[s.swatch,{backgroundColor:tone.mint},on&&{borderColor:c.mint}]}>
+            {on?<Text style={[s.swatchTick,{color:tone.dark}]}>✓</Text>:null}
+          </View>
+          <T style={[s.swatchName,on&&s.swatchNameOn]}>{t(a.name)}</T>
+        </Pressable>);})}
+    </View>
+  </View>;
+}
+
 export function Notice({text,warning,onRetry,onAddress}) {
   const {s,t}=useTheme();
   return text ? <View accessibilityLiveRegion="polite" style={warning?s.warning:s.error}>
