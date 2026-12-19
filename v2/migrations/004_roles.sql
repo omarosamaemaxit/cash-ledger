@@ -1,4 +1,6 @@
 -- Three roles: owner (everything), member (writes, no voids, no user management), viewer (read only).
+-- Roles only: this file used to rewrite one deployment's own username, which a fresh install
+-- never has.
 DO $$
 DECLARE c text;
 BEGIN
@@ -8,7 +10,6 @@ BEGIN
 END $$;
 ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('owner','member','viewer'));
 
-UPDATE users SET role='member' WHERE username='osama' AND role NOT IN ('owner');
 
 -- Audit rows must stay readable after an account is deleted, so they carry a label and their
 -- user references become nullable instead of blocking the delete.

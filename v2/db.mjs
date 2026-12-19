@@ -22,6 +22,14 @@ export async function tx(pool, fn) {
   } catch(e) { await client.query('ROLLBACK').catch(()=>{}); throw e; }
   finally { client.release(); }
 }
+// Two migrations that shipped in earlier releases carried the first deployment's own rows and one
+// of its usernames. Those files are now empty so a fresh install starts with nothing at all.
+// A database that already applied the old file keeps every row it has: only the digest recorded
+// for it is brought up to date, so an existing server still starts on this release.
+export const SUPERSEDED = {
+  '002_fresh_defaults.sql': ['543b42aca0ba2ec83a81b783a4a91588f5ecdbe4e5cb2db617262bb63d11071e'],
+  '004_roles.sql': ['53cae0f6fb46f9b8173efbc96f9bf0f4034fb4969dc037b2600746b46dd7a1c6'],
+};
 export async function migrate(pool) {
   const folder = new URL('./migrations/', import.meta.url);
   const files = (await readdir(folder)).filter(s=>/^\d+_[a-z_]+\.sql$/.test(s)).sort();
@@ -34,7 +42,11 @@ export async function migrate(pool) {
     for (const name of files) {
       const sql = await readFile(new URL(name,folder),'utf8'), sha = digest(sql);
       if (done.get(name) === sha) continue;
-      if (done.has(name)) throw Error(`Applied migration ${name} has changed`);
+      if (done.has(name)) {
+        if (!SUPERSEDED[name]?.includes(done.get(name))) throw Error(`Applied migration ${name} has changed`);
+        await client.query('UPDATE schema_migrations SET sha256=$1 WHERE name=$2',[sha,name]);
+        continue;
+      }
       await client.query(sql);
       await client.query('INSERT INTO schema_migrations(name,sha256) VALUES($1,$2)',[name,sha]);
     }

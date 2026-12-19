@@ -4,7 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
 import { randomUUID } from 'expo-crypto';
-import { APIError, apiFor, cairoDate, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
+import { APIError, apiFor, cairoDate, emptyServer, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
 import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
 import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
@@ -74,6 +74,9 @@ function LedgerApp() {
   const [account,setAccount]=useState(null), [direction,setDirection]=useState('forward');
   const [exportBusy,setExportBusy]=useState(''), [exportNote,setExportNote]=useState('');
   const [boot,setBoot]=useState(true), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
+  // An empty server has nobody to sign in as, so the app asks first and shows the create-owner
+  // screen instead of the sign-in form.
+  const [needsOwner,setNeedsOwner]=useState(false);
   const [server,setServer]=useState(cfg?.url||'');
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
   // Offline state: what is waiting on the phone, when the last sync landed, and whether the
@@ -141,6 +144,15 @@ function LedgerApp() {
     setNotice('');setHint('');setSavedUnlock(false);setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
     await api.logout(old).catch(()=>{});
   }
+  // Ask an accepted address whether it has an owner yet. Runs on the saved address at start too,
+  // so a fresh install that already knows its server still lands on the right screen.
+  useEffect(()=>{
+    if(!cfg||token)return;
+    let alive=true;
+    setNeedsOwner(false);
+    void emptyServer(api).then(empty=>{if(alive)setNeedsOwner(empty);});
+    return()=>{alive=false;};
+  },[server,token]);
   async function acceptServer(parsed) {
     epoch.current++;
     useServer(parsed);
@@ -318,6 +330,7 @@ function LedgerApp() {
   }
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!cfg) return <AddressScreen onReady={acceptServer}/>;
+  if(!token&&needsOwner) return <FirstOwner onCreated={info=>{setNeedsOwner(false);void signedIn(info,false);}} onChangeServer={changeServer}/>;
   if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={changeServer}/>;
 
   const tabs = [
@@ -436,6 +449,44 @@ function AddressScreen({onReady}) {
       <Button title={busy?t('address.checking'):t('address.check')} disabled={busy||!value.trim()} onPress={submit}/>
     </View>
     <LanguageSwitch/>
+  </KeyboardForm>;
+}
+
+// The first run against an empty server: there is nobody to sign in as yet, so the person who
+// installs it creates the owner account. The server refuses this the moment an owner exists.
+function FirstOwner({onCreated,onChangeServer}) {
+  const {s,t,msg}=useTheme();
+  const [username,setUsername]=useState(''), [name,setName]=useState('');
+  const [password,setPassword]=useState(''), [repeat,setRepeat]=useState('');
+  const [error,setError]=useState(''), [working,setWorking]=useState(false);
+  const ready=username.trim().length>=3&&name.trim().length>0&&password.length>0&&repeat.length>0&&!working;
+  async function submit() {
+    if(!ready)return;
+    if(password!==repeat){setError('first.mismatch');return;}
+    setWorking(true);setError('');
+    try {
+      const info=await api.firstOwner({username:username.trim(),name:name.trim(),password});
+      setPassword('');setRepeat('');
+      await onCreated(info);
+    } catch(e) { setError(e.code||'REQUEST_ERROR'); }
+    finally { setWorking(false); }
+  }
+  return <KeyboardForm style={s.frame} contentContainerStyle={s.scroll}>
+    <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.heroMuted}>{t('first.subtitle')}</T></View>
+    {cfg?.http&&<Notice warning text={cfg.allowed?t('app.privateNotice'):t('err.INSECURE')}/>}
+    <Notice text={msg(error)}/>
+    <View style={s.card}>
+      <Heading>{t('first.title')}</Heading>
+      <T style={s.muted}>{t('first.hint')}</T>
+      <Field label={t('first.name')} value={name} onChangeText={setName} maxLength={80} editable={!working}/>
+      <Field label={t('first.username')} value={username} onChangeText={setUsername} autoCapitalize="none" autoCorrect={false} maxLength={32} editable={!working}/>
+      <Field label={t('first.password')} value={password} onChangeText={setPassword} secureTextEntry autoCapitalize="none" autoCorrect={false} textContentType="newPassword" maxLength={128} editable={!working}/>
+      <Field label={t('first.repeat')} value={repeat} onChangeText={setRepeat} secureTextEntry autoCapitalize="none" autoCorrect={false} textContentType="newPassword" maxLength={128} onSubmitEditing={submit} editable={!working}/>
+      <Button title={working?t('first.creating'):t('first.create')} disabled={!ready} onPress={submit}/>
+    </View>
+    <LanguageSwitch/>
+    {cfg&&<T style={s.small}>{t('login.serverAddress',{url:cfg.url})}</T>}
+    <Button variant="secondary" title={t('app.changeServer')} onPress={onChangeServer}/>
   </KeyboardForm>;
 }
 

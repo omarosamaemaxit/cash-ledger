@@ -47,9 +47,14 @@ export async function probeServer(cfg, fetcher = fetch) {
     return true;
   } finally { clearTimeout(timer); }
 }
-export function apiFor(cfg, fetcher = fetch) {
-  async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {
-    if (!cfg.allowed && (token || path === '/v1/auth/login')) throw new APIError('INSECURE');
+// Whether this server still needs its first owner. A server that cannot answer (an older release
+// answers 404 here) is treated as one that has users: the sign-in form is the right screen then.
+export async function emptyServer(api) {
+  try { return (await api.bootstrapStatus())?.needsOwner === true; }
+  catch { return false; }
+}
+export function apiFor(cfg, fetcher = fetch) {  async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {
+    if (!cfg.allowed && (token || path === '/v1/auth/login' || (path === '/v1/auth/bootstrap' && method !== 'GET'))) throw new APIError('INSECURE');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
     let res;
@@ -70,6 +75,9 @@ export function apiFor(cfg, fetcher = fetch) {
   }
   return { request,
     login: (username, password) => request('/v1/auth/login', { method: 'POST', body: { username, password } }),
+    // First run: an empty server has no owner, so the app creates one instead of signing in.
+    bootstrapStatus: () => request('/v1/auth/bootstrap'),
+    firstOwner: body => request('/v1/auth/bootstrap', { method: 'POST', body }),
     users: token => request('/v1/admin/users',{token}),
     createUser: (token, body) => request('/v1/admin/users',{token,body,method:'POST'}),
     resetUser: (token, id, password) => request('/v1/admin/users/'+encodeURIComponent(id)+'/password',{token,body:{password},method:'PUT'}),

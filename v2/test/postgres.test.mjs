@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connect,migrate,digest,tx } from '../db.mjs';
+import { connect,migrate,digest,tx,SUPERSEDED } from '../db.mjs';
 import { PgLedger } from '../ledger.mjs';
 import { postDue } from '../recurring.mjs';
 import { DiskReceipts } from '../../src/state.mjs';
@@ -21,17 +21,27 @@ const jpeg=Buffer.from([255,216,255,224,1,2,255,217]);
 const cash='الخزنة', source='تحويل', auditId='a'.repeat(32);
 const payload=extra=>({id:randomUUID(),cents:25,date:'2026-12-18',kind:'in',account:cash,source,note:'',images:[],...extra});
 
+// The rows the seed migration created in the release that shipped it. That file now writes
+// nothing, so the same rows are written here to stand in for a deployment that already has them.
+const LEGACY_SEED=`
+  INSERT INTO accounts(name,display_order) VALUES ('الخزنة',1),('حساب الشركة',2),('حساب التدريب',3),('حساب شخصي',4);
+  INSERT INTO sources(name,display_order) VALUES ('تحويل',1),('إيداع نقدي',2),('أخرى',3);
+  INSERT INTO users(id,display_name,login_label,display_order,role) VALUES
+    ('omar','عمر','عمر',1,'owner'),('ahmed','أحمد','أحمد',2,'member'),('member3','العضو الثالث','العضو الثالث',3,'member');`;
+
 before(async()=>{
   pool=connect();
   assert.equal((await pool.query("SELECT to_regnamespace('ledger') IS NULL AS fresh")).rows[0].fresh,true,'Use a new test database');
-  // Materialize the previously deployed state using the exact old migration digests, then upgrade it in place.
+  // Materialize the previously deployed state: the schema as it shipped, the rows the old seed
+  // migration wrote, and the digest that database recorded for it. Upgrading in place must keep
+  // every row and still accept the files, which no longer carry those rows.
   await tx(pool,async db=>{
     await db.query('CREATE SCHEMA ledger');
     await db.query('CREATE TABLE schema_migrations(name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())');
-    for(const name of ['001_ledger.sql','002_fresh_defaults.sql']){
-      const sql=await readFile(new URL('../migrations/'+name,import.meta.url),'utf8');
-      await db.query(sql);await db.query('INSERT INTO schema_migrations(name,sha256) VALUES($1,$2)',[name,digest(sql)]);
-    }
+    const first=await readFile(new URL('../migrations/001_ledger.sql',import.meta.url),'utf8');
+    await db.query(first);await db.query('INSERT INTO schema_migrations(name,sha256) VALUES($1,$2)',['001_ledger.sql',digest(first)]);
+    await db.query(LEGACY_SEED);
+    await db.query('INSERT INTO schema_migrations(name,sha256) VALUES($1,$2)',['002_fresh_defaults.sql',SUPERSEDED['002_fresh_defaults.sql'][0]]);
     await db.query("UPDATE users SET pin_hash=$1,pin_salt=$2 WHERE id='omar'",['a'.repeat(64),'b'.repeat(64)]);
     await db.query("INSERT INTO sessions(user_id,token_hash,expires_at) VALUES('omar',$1,$2)",['c'.repeat(64),new Date(CLOCK+60_000)]);
     await db.query("INSERT INTO enrollment(user_id,code_hash,expires_at) VALUES('ahmed',$1,$2)",['d'.repeat(64),new Date(CLOCK+60_000)]);
@@ -220,10 +230,14 @@ test('recurring rules post themselves from the server, once per month, and stop 
   assert.equal(listed[0].lastPosted,'2027-01-01');
   assert.equal(listed[0].active,true);
 
-  // Pausing stops it; resuming posts the month it is due in.
+  // Pausing stops it; resuming posts the month it is due in, on the poster's next pass.
   await ledger.setRule(ownerToken,id,{active:false});
   assert.equal((await postDue(pool,{now:Date.parse('2027-02-02T09:00:00Z')})).posted,0);
+  // Resuming itself posts what is due at that moment, and this ledger's clock is still December,
+  // so nothing is owed yet: the February pass is what posts February.
   await ledger.setRule(ownerToken,id,{active:true});
+  assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring).length,1);
+  assert.equal((await postDue(pool,{now:Date.parse('2027-02-02T09:00:00Z')})).posted,1);
   assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.recurring).length,2);
 
   // Deleting the rule keeps what it already recorded, marked as recurring.
@@ -287,6 +301,10 @@ test('HTTP route compatibility, no old auth endpoints; trusted proxy per-client 
   assert.deepEqual(await (await fetchAPI('/readyz')).json(),{ok:true,store:'postgres'});
   assert.equal((await fetchAPI('/v1/auth/options')).status,404);
   assert.equal((await fetchAPI('/v1/auth/activate',{body:{}})).status,404);
+  // A deployment that already has its owner says so, and refuses to create another through the
+  // first-run door the app uses on an empty server.
+  assert.deepEqual(await (await fetchAPI('/v1/auth/bootstrap')).json(),{ok:true,needsOwner:false});
+  assert.equal((await fetchAPI('/v1/auth/bootstrap',{ip:'198.51.100.7',body:{username:'another',name:'تاني',password:FIRST}})).status,409);
   for(let i=0;i<10;i++)await fetchAPI('/v1/auth/login',{body:{username:'unknown',password:WRONG}});
   const limited=await fetchAPI('/v1/auth/login',{body:{username:'omar',password:FIRST}});
   assert.equal(limited.status,429); assert.ok(+limited.headers.get('retry-after')>0);

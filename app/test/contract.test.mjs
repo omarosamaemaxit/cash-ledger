@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { APIError, apiFor, baseConfig, cairoDate, latin, parseCents } from '../src/contract.mjs';
+import { APIError, apiFor, baseConfig, cairoDate, emptyServer, latin, parseCents } from '../src/contract.mjs';
 const json = (data,status=200)=>new Response(JSON.stringify(data),{status});
 test('parse what people type into a server address, https unless private',async()=>{
   assert.equal(baseConfig('ledger.example').url,'https://ledger.example');
@@ -79,4 +79,29 @@ test('recurring rules use the routes the server serves',async()=>{
     ['/v1/recurring/'+id,'PATCH','Bearer fixture',JSON.stringify({active:false})],
     ['/v1/recurring/'+id,'DELETE','Bearer fixture',undefined],
   ]);
+});
+
+test('an empty server is detected before the app shows a sign-in form', async () => {
+  const asked=[];
+  const empty=apiFor(baseConfig('ledger.example'),async(url,o)=>{asked.push(url);return json({ok:true,needsOwner:true});});
+  assert.equal(await emptyServer(empty),true);
+  assert.deepEqual(asked,['https://ledger.example/v1/auth/bootstrap']);
+  const full=apiFor(baseConfig('ledger.example'),async()=>json({ok:true,needsOwner:false}));
+  assert.equal(await emptyServer(full),false);
+  // An older release has no such route: that means it has users, so the sign-in form is right.
+  const older=apiFor(baseConfig('ledger.example'),async()=>json({code:'NOT_FOUND'},404));
+  assert.equal(await emptyServer(older),false);
+  // No network is not "empty": the sign-in form stays, and nothing is created by accident.
+  const offline=apiFor(baseConfig('ledger.example'),async()=>{throw new TypeError('network');});
+  assert.equal(await emptyServer(offline),false);
+});
+
+test('creating the first owner posts the three fields to the bootstrap route', async () => {
+  const calls=[];
+  const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([url,o.method,JSON.parse(o.body)]);return json({token:'t',username:'owner',role:'owner'},201);});
+  const info=await a.firstOwner({username:'Owner',name:'المالك',password:'fixture-password-here'});
+  assert.equal(info.role,'owner');
+  assert.deepEqual(calls,[['https://ledger.example/v1/auth/bootstrap','POST',{username:'Owner',name:'المالك',password:'fixture-password-here'}]]);
+  // A public plain-http address never receives a password, the same rule as signing in.
+  await assert.rejects(apiFor({url:'http://ledger.example',allowed:false},()=>{throw new Error('unexpected request');}).firstOwner({username:'a',name:'b',password:'c'}),{code:'INSECURE'});
 });

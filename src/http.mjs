@@ -65,6 +65,15 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
         try { await ledger.ready(); } catch { throw new ApiError(503, 'NOT_READY'); }
         return send(res, 200, { ok: true, store: 'postgres' });
       }
+      // First run on an empty server: whether it still needs an owner, and creating that owner.
+      if (method === 'GET' && path === '/v1/auth/bootstrap') return send(res, 200, await ledger.bootstrapStatus());
+      if (method === 'POST' && path === '/v1/auth/bootstrap') {
+        const source = loginGuard.before(req);
+        try {
+          const { username, name, password } = await readJSON(req, 4096);
+          return send(res, 201, await ledger.firstOwner({ username, name, password }));
+        } catch (e) { loginGuard.failure(source, e); throw e; }
+      }
       if (method === 'POST' && path === '/v1/auth/login') {
         const source = loginGuard.before(req);
         try {

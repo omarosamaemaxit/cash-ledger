@@ -90,8 +90,19 @@ export class PgLedger {
       return user;
     });
   }
-  async users(v) {
-    await this.#owner(this.pool,v);
+  // A new deployment has no owner to sign in as. The app asks this before it shows a sign-in
+  // form, so the first person to arrive creates the owner instead of looking for one.
+  async bootstrapStatus() {
+    const row=await this.pool.query("SELECT 1 FROM users WHERE active AND role='owner' AND username IS NOT NULL LIMIT 1");
+    return {ok:true,needsOwner:row.rowCount===0};
+  }
+  // Creates that owner from the app and signs them in in the same step. The same guard as the
+  // console command refuses it the moment an active owner exists.
+  async firstOwner(x) {
+    const user=await this.bootstrap(x);
+    return tx(this.pool,async db=>tokenFor(db,{id:user.id,username:user.username,display_name:user.name,role:user.role},this.clock()));
+  }
+  async users(v) {    await this.#owner(this.pool,v);
     return {users:(await this.pool.query('SELECT id,username,display_name AS name,role,active FROM users WHERE username IS NOT NULL ORDER BY display_order')).rows};
   }
   async createUser(v,x) {
