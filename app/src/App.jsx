@@ -84,6 +84,8 @@ function LedgerApp() {
   // last attempt to reach the server worked at all.
   const [queue,setQueue]=useState([]), [lastSync,setLastSync]=useState(''), [online,setOnline]=useState(true);
   const [syncing,setSyncing]=useState(false), [flash,setFlash]=useState(''), [editing,setEditing]=useState(null);
+  // The recorded entry open for changes, and the screen it was opened from, so saving returns there.
+  const [editingSaved,setEditingSaved]=useState(null);
   const live = useRef(true), epoch = useRef(0), flushing = useRef(false), waiting = useRef([]);
   useEffect(()=>{waiting.current=queue;},[queue]);
   // The queue is read back by the uploader the moment it changes, so the ref and the state
@@ -142,7 +144,7 @@ function LedgerApp() {
     try { await removeToken(); }
     catch { setNotice('notice.logoutFailed'); return; }
     epoch.current++;setToken(null);setWho(null);setData(null);setBusy(false);setPage('home');
-    setNotice('');setHint('');setSavedUnlock(false);setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
+    setNotice('');setHint('');setSavedUnlock(false);setQueueNow([]);setLastSync('');setEditing(null);setEditingSaved(null);setFlash('');
     await api.logout(old).catch(()=>{});
   }
   // Ask an accepted address whether it has an owner yet. Runs on the saved address at start too,
@@ -315,6 +317,7 @@ function LedgerApp() {
     });
   },[who,lastSync]);
   const openPending = row => { const entry=queue.find(e=>e.id===row.id); if(entry){setEditing(entry);go('pending');} };
+  const openEdit = row => { if(!row||!row.id)return; setEditingSaved({row,from:page,account}); go('edit'); };
   async function savePending(patch) {
     if(!editing)return;
     const next={...editing,...patch,state:'queued',error:''};
@@ -368,12 +371,13 @@ function LedgerApp() {
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
-          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending}/>}
-          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending}/>}
+          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending} onEditSaved={openEdit}/>}
+          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit}/>}
           {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
           {page==='recurring' && <Recurring rules={view.rules} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} api={api} token={token} run={run} role={who?.role} onChanged={updated} onBack={back}/>}
-          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onEditSaved={openEdit} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
+          {page==='edit' && editingSaved && <EditEntry row={editingSaved.row} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} api={api} run={run} online={online} wide={wide} onBack={back} onSaved={()=>{const target=editingSaved;setEditingSaved(null);setFlash('edit.saved');updated();go(target.from||'home',{back:true,account:target.account});}}/>}
           {page==='add' && <Add accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
       </>}
@@ -524,10 +528,10 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
   </KeyboardForm>;
 }
 
-function Row({row, onVoid, onReceipt, onEdit, onDelete}){
+function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete}){
   const {s,t,money,count,msg}=useTheme();
   const pending=Boolean(row.pending);
-  const actions=Boolean((pending&&onEdit)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&onDelete));
+  const actions=Boolean((pending&&onEdit)||(!pending&&onEditSaved)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&onDelete));
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
@@ -535,9 +539,11 @@ function Row({row, onVoid, onReceipt, onEdit, onDelete}){
     <T style={s.label}>{row.account}</T>
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
     <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
+    {!pending&&row.editedBy?<T style={s.small}>{t('row.edited',{name:row.editedBy})}</T>:null}
     {row.rejected?<T style={s.alertText}>{t('offline.rejectedWhy',{reason:msg(row.rejected)})}</T>:null}
     {actions&&<View style={[s.horizontal,s.wrap]}>
       {pending&&onEdit&&<Button title={t('offline.edit')} variant="secondary" onPress={()=>onEdit(row)}/>}
+      {!pending&&onEditSaved&&<Button title={t('row.edit')} variant="secondary" onPress={()=>onEditSaved(row)}/>}
       {!pending&&row.receipts>0&&onReceipt&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}
       {!pending&&onVoid&&<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/>}
       {!pending&&onDelete&&<Button title={t('row.delete')} variant="danger" onPress={()=>onDelete(row)}/>}
@@ -545,7 +551,7 @@ function Row({row, onVoid, onReceipt, onEdit, onDelete}){
   </View>;
 }
 
-function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurring,onEdit}) {
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurring,onEdit,onEditSaved}) {
   const {s,t,money,count}=useTheme();
   const canWrite=role!=='viewer';
   const waiting=data.rows.filter(r=>r.pending&&!r.rejected);
@@ -573,11 +579,11 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
     </Pressable>)}</View>
     <MonthlyChart rows={data.rows}/>
     <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
-    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
 }
 
-function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit}) {
+function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved}) {
   const {s,t,money,count}=useTheme();
   const account=data.accounts.find(a=>a.name===name);
   const all=data.rows.filter(r=>r.account===name);
@@ -607,11 +613,11 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,ex
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
     <Heading>{t('account.entries')}</Heading>
-    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
+    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
   </>;
 }
 
-function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onDeleted,onExport,exportBusy,exportNote}) {
+function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEditSaved,onDeleted,onExport,exportBusy,exportNote}) {
   const {s,t,msg,money,count:num}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   const [removing,setRemoving]=useState(null), [removeError,setRemoveError]=useState(''), [removeBusy,setRemoveBusy]=useState(false);
@@ -664,7 +670,7 @@ function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onDel
     </View>
     {!rows.length&&!active?<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>:null}
     {active&&!shown.length?<View style={s.card}><T style={s.muted}>{t('filters.none')}</T></View>:null}
-    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={role!=='viewer'?onEditSaved:undefined} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {shown.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
@@ -895,6 +901,87 @@ function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDisca
       <Heading>{t('offline.discard')}</Heading><T>{t('offline.discardAsk')}</T>
       <View style={s.horizontal}><Button style={s.fill} variant="danger" title={t('offline.discardConfirm')} onPress={()=>{setAsking(false);onDiscard();}}/><Button style={s.fill} variant="secondary" title={t('common.cancel')} onPress={()=>setAsking(false)}/></View>
     </View></View></Modal>
+  </>;
+}
+
+// A recorded entry, open for changes: the amount, the date, the account, the reason and the note,
+// and its documents, which can be added or taken off long after it was saved. The server keeps
+// every change with who made it and when, which is why the numbers stay worth trusting.
+function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved,onBack}) {
+  const {s,t,msg}=useTheme();
+  const [kind,setKind]=useState(row.kind), [account,setAccount]=useState(row.account), [source,setSource]=useState(row.source||'');
+  const [amount,setAmount]=useState(String(row.cents/100)), [date,setDate]=useState(row.date), [note,setNote]=useState(row.note||'');
+  // Photos already on the server keep their place. The removed ones are remembered by that place,
+  // because that is how the server is asked to take one off; new ones wait on the phone.
+  const [kept,setKept]=useState(()=>Array.from({length:Math.min(row.receipts||0,4)},(_,i)=>i));
+  const [removed,setRemoved]=useState([]), [added,setAdded]=useState([]);
+  const [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
+  const blocked=busy||addingPhoto, total=kept.length+added.length;
+  const pick=async camera=>{
+    if(total>=4||blocked)return;
+    setError('');setAddingPhoto(true);
+    try{
+      const out=await pickReceipt(camera);
+      if(out.error){setError(out.error);return;}
+      if(out.photo)setAdded(xs=>[...xs,out.photo]);
+    }catch{setError('add.photoFailed');}
+    finally{setAddingPhoto(false);}
+  };
+  const dropKept=index=>{setRemoved(xs=>[...xs,index]);setKept(xs=>xs.filter(x=>x!==index));};
+  async function save(){
+    if(blocked)return;
+    const cents=parseCents(amount), day=latin(date).trim();
+    if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
+    if(kind==='in'&&total>0){setError('edit.kindPhoto');return;}
+    if(!online){setError('edit.offline');return;}
+    setBusy(true);setError('');
+    // Taking a photo off closes the gap on the server, so the places are removed from the highest
+    // down and each one still means what it did when it was picked.
+    const positions=[...removed].sort((a,b)=>b-a);
+    const fields={kind,cents,date:day,account,source,note};
+    let cleared=false;
+    try{
+      try{await run(()=>api.edit(token,row.id,fields));}
+      catch(e){
+        // Money in carries no document: take them off first, then make the change again.
+        if(e.code!=='ENTRY_HAS_RECEIPTS'||!positions.length)throw e;
+        for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
+        cleared=true;
+        await run(()=>api.edit(token,row.id,fields));
+      }
+      if(!cleared)for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
+      if(added.length)await run(()=>api.addReceipt(token,row.id,added.map(p=>p.base64)));
+      onSaved();
+    }catch(e){setError(e.code||'REQUEST_ERROR');}
+    finally{setBusy(false);}
+  }
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('edit.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <Notice text={msg(error)}/>
+    <View style={s.card}>
+      <T style={s.small}>{t('edit.recordedBy',{name:row.by||'—'})}</T>
+      {row.editedBy?<T style={s.small}>{t('row.edited',{name:row.editedBy})}</T>:null}
+      <T style={s.muted}>{t('edit.hint')}</T>
+      <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>{if(blocked||k===kind)return;setKind(k);setSource('');}}/>
+      <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
+      <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
+      <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
+      {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
+      {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
+      <Field label={kind==='out'&&!source?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
+      <Heading>{t('edit.receipts')}</Heading>
+      <T style={s.muted}>{t('edit.receiptsHint')}</T>
+      {kept.length>0&&<><T style={s.small}>{t('edit.receiptsKept')}</T>
+        <View style={[s.horizontal,s.wrap]}>{kept.map(index=><View key={'kept'+index} style={s.field}>
+          <Image accessibilityLabel={t('add.receiptAlt',{n:index+1})} source={{uri:api.receiptURL(row.id,index),headers:{Authorization:'Bearer '+token}}} style={s.preview}/>
+          <Button title={t('edit.removeReceipt')} variant="secondary" disabled={blocked} onPress={()=>dropKept(index)}/>
+        </View>)}</View>
+      </>}
+      <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||total>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||total>=4} onPress={()=>pick(false)}/></View>
+      {added.length>0&&<View style={[s.horizontal,s.wrap]}>{added.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:kept.length+i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setAdded(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
+      <Button title={busy?t('edit.saving'):t('edit.save')} disabled={blocked} onPress={save}/>
+      {!online&&<T style={s.small}>{t('edit.offline')}</T>}
+    </View>
   </>;
 }
 

@@ -65,6 +65,20 @@ test('accounts, entry lists and a real delete use the routes the server serves',
   ]);
 });
 
+test('editing an entry and its document use the routes the server serves',async()=>{
+  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
+  const id='0b7d6f2e-1c3a-4d5e-8f90-112233445566';
+  const fields={kind:'out',cents:2000,date:'2026-12-18',account:'الخزنة',source:'بوفيه',note:'قهوة'};
+  await a.edit('fixture',id,fields);
+  await a.addReceipt('fixture',id,['/9j/AA==']);
+  await a.removeReceipt('fixture',id,0);
+  assert.deepEqual(calls,[
+    ['/v1/transactions/'+id,'PATCH','Bearer fixture',JSON.stringify(fields)],
+    ['/v1/transactions/'+id+'/receipts','POST','Bearer fixture',JSON.stringify({images:['/9j/AA==']})],
+    ['/v1/transactions/'+id+'/receipts/0','DELETE','Bearer fixture',undefined],
+  ]);
+});
+
 test('recurring rules use the routes the server serves',async()=>{
   const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
   const id='0b7d6f2e-1c3a-4d5e-8f90-112233445566';

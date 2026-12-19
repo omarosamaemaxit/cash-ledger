@@ -18,12 +18,21 @@ export function decodeImages(images) {
     const bytes=Buffer.from(s,'base64');if(!isJpeg(bytes))throw new ApiError(400,'INVALID_IMAGE');return bytes;
   });
 }
-export function validateAdd(x,now) {
-  if(!x||!txId(x.id)||!Number.isSafeInteger(x.cents)||x.cents<=0||x.cents>MAX_CENTS||typeof x.date!=='string'||!day(x.date)||x.date>cairoDay(now)||!['in','out'].includes(x.kind)||typeof x.note!=='string'||x.note.length>500||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
+// The fields an entry carries, whatever created it: a new one, or one being edited later.
+// Returns them normalized; anything a ledger row cannot hold is refused here. The two "must name"
+// rules can be waived for an edit that leaves the field they are about exactly as it was, so an
+// entry recorded before those rules existed can still be corrected instead of frozen.
+export function validateFields(x,now,rules={}) {
+  if(!x||!Number.isSafeInteger(x.cents)||x.cents<=0||x.cents>MAX_CENTS||typeof x.date!=='string'||!day(x.date)||x.date>cairoDay(now)||!['in','out'].includes(x.kind)||typeof x.note!=='string'||x.note.length>500)throw new ApiError(400,'INVALID_TRANSACTION');
   const source=typeof x.source==='string'?x.source.trim():'';
   if(source.length>100)throw new ApiError(400,'INVALID_TRANSACTION');
   // Money in names its source; money out names a reason from the expense list or a note.
-  if(x.kind==='in'&&!source)throw new ApiError(400,'INVALID_TRANSACTION');
-  if(x.kind==='out'&&!source&&!x.note.trim())throw new ApiError(400,'INVALID_TRANSACTION');
+  if(x.kind==='in'&&!source&&rules.inSource!==false)throw new ApiError(400,'INVALID_TRANSACTION');
+  if(x.kind==='out'&&!source&&!x.note.trim()&&rules.outReason!==false)throw new ApiError(400,'INVALID_TRANSACTION');
+  return {date:x.date,kind:x.kind,cents:x.cents,source,note:x.note.trim()};
+}
+export function validateAdd(x,now) {
+  if(!x||!txId(x.id)||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
+  validateFields(x,now);
   return decodeImages(x.images);
 }

@@ -93,6 +93,10 @@ export function apiFor(cfg, fetcher = fetch) {  async function request(path, { m
     void: (token, id) => request('/v1/transactions/' + encodeURIComponent(id) + '/void', { method: 'POST', token }),
     // What the owner changes from Settings. A real delete is separate from a void on purpose.
     remove: (token, id) => request('/v1/transactions/' + encodeURIComponent(id), { method: 'DELETE', token }),
+    // A recorded entry stays editable, and its document can arrive afterwards.
+    edit: (token, id, body) => request('/v1/transactions/' + encodeURIComponent(id), { method: 'PATCH', token, body }),
+    addReceipt: (token, id, images) => request('/v1/transactions/' + encodeURIComponent(id) + '/receipts', { method: 'POST', token, body: { images }, timeout: 75_000 }),
+    removeReceipt: (token, id, position) => request('/v1/transactions/' + encodeURIComponent(id) + '/receipts/' + position, { method: 'DELETE', token }),
     addAccount: (token, body) => request('/v1/accounts', { method: 'POST', token, body }),
     removeAccount: (token, name) => request('/v1/accounts/' + encodeURIComponent(name), { method: 'DELETE', token }),
     addCategory: (token, kind, name) => request('/v1/categories', { method: 'POST', token, body: { kind, name } }),

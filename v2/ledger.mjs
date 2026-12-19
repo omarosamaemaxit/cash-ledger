@@ -2,7 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../src/state.mjs';
 import { MAX_CENTS, cents } from '../src/ledger-primitives.mjs';
 import { accountRows, authLock, digest, safeInteger, totalOf, tx, writeLock } from './db.mjs';
-import { cairoDay, isJpeg, txId, validateAdd } from './format.mjs';
+import { cairoDay, decodeImages, isJpeg, txId, validateAdd, validateFields } from './format.mjs';
 import { postDue } from './recurring.mjs';
 import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs';
 
@@ -200,10 +200,11 @@ export class PgLedger {
     // Voided rows stay out of the app's list unless the caller asks for the full ledger, as the export does.
     const result=await this.pool.query(`SELECT t.id,to_char(t.booking_date,'YYYY-MM-DD') AS date,t.kind,t.amount_cents,a.name AS account,
       t.source_name,t.note,t.recorded_by,t.recorded_at,(t.voided_at IS NOT NULL) AS voided,
+      t.edited_by,t.edited_at,
       (t.recurring_rule_id IS NOT NULL) AS recurring,
       (SELECT count(*) FROM receipts r WHERE r.transaction_id=t.id)::int AS receipts
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
-    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),receipts:t.receipts,voided:t.voided,recurring:t.recurring})),skipped:0};
+    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),editedBy:t.edited_by||'',editedAt:t.edited_at?t.edited_at.toISOString():null,receipts:t.receipts,voided:t.voided,recurring:t.recurring})),skipped:0};
   }
   async #write(v,op,{ownerOnly=false,code='ROLE_CANNOT_VOID'}={}) {
     return tx(this.pool,async db=>{
@@ -236,6 +237,111 @@ export class PgLedger {
       }
       return {ok:true};
     });
+  }
+  // ---- Editing a recorded entry, and its document afterwards ----
+  // One entry as it stands now, locked for the change. A voided entry is not part of the ledger
+  // any more, so it is refused rather than quietly rewritten behind a balance nobody counts.
+  async #entryForEdit(db,id) {
+    const row=(await db.query(`SELECT t.id,to_char(t.booking_date,'YYYY-MM-DD') AS date,t.kind,t.amount_cents,
+      a.name AS account,t.source_name,t.note,t.voided_at
+      FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE t.id=$1 FOR UPDATE OF t`,[id])).rows[0];
+    if(!row)throw fail(404,'NOT_FOUND');
+    if(row.voided_at)throw fail(409,'ENTRY_VOIDED');
+    return row;
+  }
+  #snapshot(row) {
+    return {date:row.date,kind:row.kind,cents:safeInteger(row.amount_cents),account:row.account,source:row.source_name,note:row.note};
+  }
+  // What changed, by whom, and when. The row keeps both sides of the change, so a later edit or
+  // a delete cannot rewrite what an earlier one says.
+  async #recordEdit(db,id,action,u,before,after) {
+    const now=new Date(this.clock());
+    await db.query('INSERT INTO transaction_edits(transaction_id,action,actor_id,actor_label,before_json,after_json,happened_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [id,action,u.id,u.display_name,JSON.stringify(before),JSON.stringify(after),now]);
+    await db.query('UPDATE transactions SET edited_by=$2,edited_user_id=$3,edited_at=$4 WHERE id=$1',[id,u.display_name,u.id,now]);
+  }
+  // A recorded entry stays editable: the amount, the date, the account, the reason or the note.
+  // Owner and member alike, whatever the app shows, and never a viewer.
+  async editEntry(v,id,x) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    return this.#write(v,async(db,u)=>{
+      const row=await this.#entryForEdit(db,id);
+      const before=this.#snapshot(row);
+      // Only what was sent changes; everything else stays exactly as it was recorded.
+      const sent={};
+      for(const key of ['date','kind','cents','account','source','note'])if(x&&x[key]!==undefined)sent[key]=x[key];
+      const merged={...before,...sent};
+      const kindChanged=merged.kind!==before.kind;
+      const fields=validateFields(merged,this.clock(),{
+        inSource:kindChanged||sent.source!==undefined,
+        outReason:kindChanged||sent.source!==undefined||sent.note!==undefined,
+      });
+      const accountName=typeof sent.account==='string'?sent.account.trim():before.account;
+      const account=(await db.query('SELECT id,name FROM accounts WHERE name=$1',[accountName])).rows[0];
+      if(!account)throw fail(400,'ACCOUNT_UNKNOWN');
+      // The same list rules as a new entry: money in names a source the owner keeps, money out
+      // may name a reason that has since left the list.
+      if(fields.kind==='in'&&!(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[fields.source,'in'])).rowCount)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
+      // Money in carries no document. The photos have to be removed before the kind changes.
+      if(fields.kind==='in'&&(await db.query('SELECT 1 FROM receipts WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
+      await db.query('UPDATE transactions SET booking_date=$2,kind=$3,amount_cents=$4,account_id=$5,source_name=$6,note=$7 WHERE id=$1',
+        [id,fields.date,fields.kind,fields.cents,account.id,fields.source,fields.note]);
+      const after={...fields,account:account.name};
+      const changed=Object.keys(after).filter(key=>after[key]!==before[key]);
+      // Saving an untouched form is not an edit, and does not put a row in the history.
+      if(changed.length){
+        const pick=source=>Object.fromEntries(changed.map(key=>[key,source[key]]));
+        await this.#recordEdit(db,id,'edit',u,pick(before),pick(after));
+      }
+      return {ok:true,id,changed:changed.length>0};
+    });
+  }
+  // A document added to an entry after the fact: one to four photos, appended in order.
+  async addReceipt(v,id,x) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    if(!Array.isArray(x?.images)||!x.images.length||x.images.length>4)throw fail(400,'INVALID_IMAGE');
+    const blobs=decodeImages(x.images);
+    return this.#write(v,async(db,u)=>{
+      const row=await this.#entryForEdit(db,id);
+      // The document belongs to money out, the same as when the entry is recorded.
+      if(row.kind!=='out')throw fail(409,'ENTRY_TAKES_NO_RECEIPTS');
+      const existing=(await db.query('SELECT position FROM receipts WHERE transaction_id=$1 ORDER BY position',[id])).rows;
+      if(existing.length+blobs.length>4)throw fail(409,'TOO_MANY_RECEIPTS');
+      for(const [i,bytes] of blobs.entries()){
+        const storage=await this.receipts.put(bytes);
+        await db.query('INSERT INTO receipts(transaction_id,position,storage_id,byte_size,sha256) VALUES($1,$2,$3,$4,$5)',
+          [id,existing.length+i,storage,bytes.length,digest(bytes)]);
+      }
+      const total=existing.length+blobs.length;
+      await this.#recordEdit(db,id,'receipt_add',u,{receipts:existing.length},{receipts:total});
+      return {ok:true,id,receipts:total};
+    });
+  }
+  // A document taken off an entry. The photos stay in their order, 0..count-1, because that is
+  // how the app asks for one: the positions close up behind the removed photo.
+  async removeReceipt(v,id,position) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    const index=Number(position);
+    if(!Number.isInteger(index)||index<0||index>3)throw fail(404,'NOT_FOUND');
+    const result=await tx(this.pool,async db=>{
+      await writeLock(db);
+      const u=await this.#auth(db,v);
+      if(!this.writes)throw fail(503,'WRITES_DISABLED');
+      if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
+      await this.#entryForEdit(db,id);
+      const all=(await db.query('SELECT position,storage_id,byte_size,sha256 FROM receipts WHERE transaction_id=$1 ORDER BY position',[id])).rows;
+      const gone=all.find(r=>r.position===index);
+      if(!gone)throw fail(404,'NOT_FOUND');
+      const keep=all.filter(r=>r.position!==index);
+      await db.query('DELETE FROM receipts WHERE transaction_id=$1',[id]);
+      for(const [i,r] of keep.entries())
+        await db.query('INSERT INTO receipts(transaction_id,position,storage_id,byte_size,sha256) VALUES($1,$2,$3,$4,$5)',[id,i,r.storage_id,r.byte_size,r.sha256]);
+      await this.#recordEdit(db,id,'receipt_remove',u,{receipts:all.length},{receipts:keep.length});
+      return {storage:gone.storage_id,count:keep.length};
+    });
+    // The file goes after the commit, like a deleted entry's: a leftover file is harmless.
+    await this.receipts.remove(result.storage).catch(()=>{});
+    return {ok:true,id,receipts:result.count};
   }
   async setOpening(v,x) {
     return this.#write(v,async (db,u)=>{

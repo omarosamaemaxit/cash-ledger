@@ -141,9 +141,26 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       }
       const voidRoute = /^\/v1\/transactions\/([^/]+)\/void$/.exec(path ?? '');
       if (method === 'POST' && voidRoute) return send(res, 200, await ledger.void(token, voidRoute[1]));
+      // A document added to an entry after it was recorded. Same buffering limit as a new entry.
+      const receiptList = /^\/v1\/transactions\/([^/]+)\/receipts$/.exec(path ?? '');
+      if (method === 'POST' && receiptList) {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        if (uploads >= 3) throw new ApiError(503, 'BUSY');
+        uploads++;
+        try {
+          await ledger.session(token);
+          return send(res, 201, await ledger.addReceipt(token, receiptList[1], await readJSON(req, 22 * MEG)));
+        } finally { uploads--; }
+      }
       const entryRoute = /^\/v1\/transactions\/([^/]+)$/.exec(path ?? '');
+      // Editing a recorded entry: owner and member, never a viewer.
+      if (method === 'PATCH' && entryRoute) {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.editEntry(token, entryRoute[1], await readJSON(req, 8192)));
+      }
       if (method === 'DELETE' && entryRoute) return send(res, 200, await ledger.deleteEntry(token, entryRoute[1]));
       const receiptRoute = /^\/v1\/transactions\/([^/]+)\/receipts\/([0-3])$/.exec(path ?? '');
+      if (method === 'DELETE' && receiptRoute) return send(res, 200, await ledger.removeReceipt(token, receiptRoute[1], +receiptRoute[2]));
       if (method === 'GET' && receiptRoute) {
         const bytes = await ledger.receipt(token, receiptRoute[1], +receiptRoute[2]);
         res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': bytes.length, 'content-disposition': 'inline; filename="receipt.jpg"' });

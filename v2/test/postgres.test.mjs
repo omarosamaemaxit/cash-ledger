@@ -205,6 +205,104 @@ test('a member and a viewer cannot change accounts, lists or delete an entry',as
   assert.ok((await ledger.transactions(ownerToken)).rows.some(r=>r.source==='بوفيه'));
 });
 
+test('a recorded entry stays editable, its document can arrive later, and every change is audited',async()=>{
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  const other=Buffer.from([255,216,255,224,9,9,255,217]);
+  const account=(await ledger.createAccount(ownerToken,{name:'حساب تعديل',opening:'100.00'})).account.name;
+  const balance=async()=>(await ledger.accounts(ownerToken)).accounts.find(a=>a.name===account).balance;
+  const entry={id:randomUUID(),cents:1250,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'قهوة الصبح',images:[jpeg.toString('base64')]};
+  await ledger.add(ownerToken,entry);
+  assert.equal(await balance(),8750);
+
+  // A member corrects an expense he did not record himself: the amount and the note. The balance
+  // follows the entry, and the row says who changed it.
+  assert.deepEqual(await ledger.editEntry(workerToken,entry.id,{cents:2000,note:'قهوة وضايفة'}),{ok:true,id:entry.id,changed:true});
+  assert.equal(await balance(),8000);
+  const row=(await ledger.transactions(ownerToken)).rows.find(r=>r.id===entry.id);
+  assert.equal(row.cents,2000);assert.equal(row.note,'قهوة وضايفة');
+  assert.equal(row.by,'عمر');assert.equal(row.editedBy,'موظف');assert.ok(row.editedAt);
+  const audit=(await pool.query('SELECT action,actor_label,before_json,after_json FROM transaction_edits WHERE transaction_id=$1 ORDER BY id',[entry.id])).rows;
+  assert.deepEqual(audit.map(r=>[r.action,r.actor_label]),[['edit','موظف']]);
+  assert.deepEqual(audit[0].before_json,{cents:1250,note:'قهوة الصبح'});
+  assert.deepEqual(audit[0].after_json,{cents:2000,note:'قهوة وضايفة'});
+
+  // Saving the form without changing anything is not an edit, and writes no history.
+  assert.deepEqual(await ledger.editEntry(workerToken,entry.id,{cents:2000}),{ok:true,id:entry.id,changed:false});
+  assert.equal((await pool.query('SELECT count(*) FROM transaction_edits WHERE transaction_id=$1',[entry.id])).rows[0].count,'1');
+
+  // The document arrives after the entry: one photo more, read back, then one taken off again.
+  assert.deepEqual(await ledger.addReceipt(ownerToken,entry.id,{images:[other.toString('base64')]}),{ok:true,id:entry.id,receipts:2});
+  assert.deepEqual(await ledger.receipt(ownerToken,entry.id,0),jpeg);
+  assert.deepEqual(await ledger.receipt(ownerToken,entry.id,1),other);
+  assert.deepEqual(await ledger.removeReceipt(ownerToken,entry.id,0),{ok:true,id:entry.id,receipts:1});
+  // The remaining photo closes the gap: the app asks for a photo by its place, 0..count-1.
+  assert.deepEqual(await ledger.receipt(ownerToken,entry.id,0),other);
+  await assert.rejects(ledger.receipt(ownerToken,entry.id,1),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:Array(4).fill(other.toString('base64'))}),{code:'TOO_MANY_RECEIPTS'});
+
+  // Money in carries no document, and an entry holding one cannot become money in.
+  await assert.rejects(ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'}),{code:'ENTRY_HAS_RECEIPTS'});
+  await ledger.removeReceipt(ownerToken,entry.id,0);
+  await ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'});
+  assert.equal(await balance(),12000);
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:[jpeg.toString('base64')]}),{code:'ENTRY_TAKES_NO_RECEIPTS'});
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:[]}),{code:'INVALID_IMAGE'});
+
+  // Refusals: a viewer never writes, and a voided entry is not part of the ledger any more.
+  await assert.rejects(ledger.editEntry(readerToken,entry.id,{cents:500}),{code:'ROLE_READ_ONLY'});
+  await assert.rejects(ledger.removeReceipt(readerToken,entry.id,0),{code:'ROLE_READ_ONLY'});
+  await assert.rejects(ledger.editEntry(workerToken,entry.id,{cents:0}),{code:'INVALID_TRANSACTION'});
+  await assert.rejects(ledger.editEntry(workerToken,entry.id,{date:'2099-01-01'}),{code:'INVALID_TRANSACTION'});
+  await assert.rejects(ledger.editEntry(workerToken,entry.id,{account:'لا يوجد'}),{code:'ACCOUNT_UNKNOWN'});
+  await assert.rejects(ledger.editEntry(workerToken,randomUUID(),{cents:500}),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.editEntry(workerToken,'nope',{cents:500}),{code:'INVALID_TRANSACTION_ID'});
+  await ledger.void(ownerToken,entry.id);
+  await assert.rejects(ledger.editEntry(workerToken,entry.id,{cents:500}),{code:'ENTRY_VOIDED'});
+
+  // The history outlives the entry: a real delete takes the entry, not what was done to it.
+  await ledger.deleteEntry(ownerToken,entry.id);
+  assert.equal((await pool.query('SELECT count(*) FROM transaction_edits WHERE transaction_id=$1',[entry.id])).rows[0].count,'5');
+  await ledger.deleteAccount(ownerToken,account);
+
+  // An entry recorded by the old actor, the way a database that predates this release holds them:
+  // still editable now, and it keeps the actor it was recorded with.
+  const legacyLiveId='b'.repeat(32);
+  await pool.query(`INSERT INTO transactions(id,booking_date,kind,amount_cents,account_id,source_name,note,recorded_by,recorded_user_id,recorded_at)
+    SELECT $1,'2026-12-16','out',4100,id,'بوفيه','حركة قديمة','Old actor','omar',$2 FROM accounts WHERE display_order=4`,[legacyLiveId,new Date(CLOCK)]);
+  await ledger.editEntry(ownerToken,legacyLiveId,{note:'عُدّلت بعد الترقية'});
+  const legacy=(await pool.query('SELECT note,recorded_user_id,edited_by FROM transactions WHERE id=$1',[legacyLiveId])).rows[0];
+  assert.equal(legacy.note,'عُدّلت بعد الترقية');
+  assert.equal(legacy.recorded_user_id,'omar');
+  assert.equal(legacy.edited_by,'عمر');
+  // A voided row from that same database is still refused, exactly as a voided row here is.
+  await assert.rejects(ledger.editEntry(ownerToken,auditId,{note:'x'}),{code:'ENTRY_VOIDED'});
+});
+
+test('the edit and document routes are served, and a viewer or a signed-out caller is refused',async t=>{
+  const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'));
+  const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
+  t.after(()=>new Promise(r=>service.close(r)));
+  const base='http://127.0.0.1:'+service.address().port;
+  const call=(path,{method='GET',body,token}={})=>fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  const account=(await ledger.accounts(ownerToken)).accounts[0].name;
+  const id=randomUUID();
+  assert.equal((await call('/v1/transactions',{method:'POST',token:workerToken,body:{id,cents:700,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'',images:[]}})).status,201);
+  assert.equal((await call('/v1/transactions/'+id,{method:'PATCH',body:{cents:900}})).status,401);
+  assert.equal((await call('/v1/transactions/'+id,{method:'PATCH',token:readerToken,body:{cents:900}})).status,403);
+  const patched=await call('/v1/transactions/'+id,{method:'PATCH',token:workerToken,body:{cents:900}});
+  assert.equal(patched.status,200);assert.equal((await patched.json()).changed,true);
+  const added=await call('/v1/transactions/'+id+'/receipts',{method:'POST',token:workerToken,body:{images:[jpeg.toString('base64')]}});
+  assert.equal(added.status,201);assert.equal((await added.json()).receipts,1);
+  assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{token:workerToken})).status,200);
+  assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:readerToken})).status,403);
+  assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:workerToken})).status,200);
+  assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:workerToken})).status,404);
+  await ledger.deleteEntry(ownerToken,id);
+});
+
 test('recurring rules post themselves from the server, once per month, and stop with their account',async()=>{
   const accounts=await ledger.accounts(ownerToken);
   const account=accounts.accounts[0].name;
