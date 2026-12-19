@@ -4,10 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#073205">
-<meta name="color-scheme" content="light dark">
+<!-- The app paints its own palette in both of its themes, so the browser must not repaint it:
+     without this, Chrome's "auto dark" inverts the page and a money app renders in colours
+     nobody chose. "only light" is the declaration Chrome, Samsung Internet and Android WebView
+     honour as an opt-out; the app's own dark theme is drawn by the app. -->
+<meta name="color-scheme" content="only light">
 <title>الخزنة — Cash Ledger</title>
 <link rel="icon" href="data:,">
 <style>
+  html{color-scheme:only light}
   html,body,#root{height:100%;margin:0;background:#F5F7F5}
   /* The app fills the window and scrolls inside itself, the way it does on the phone: the tab bar
      stays at the bottom of the window instead of drifting below the content. */
