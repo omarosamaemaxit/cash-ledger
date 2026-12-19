@@ -7,6 +7,7 @@ An Arabic native mobile cash ledger with its own PostgreSQL database. This repos
 
 | النسخة | التاريخ | الحجم | التحميل |
 | --- | --- | --- | --- |
+| 2.1.0 (15) | 2026-12-19 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1VkIhgJAcJzp787KQiZrIPWz7eQtJV4vT&export=download&confirm=t) |
 | 2.0.0 (14) | 2026-12-19 | 23.7 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1mbkVuwCT6E2I72aw9MB8OwBCVk7Kikyv&export=download&confirm=t) |
 | 1.9.0 (13) | 2026-12-19 | 23.7 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1m8CPkrl_gYj1mVrwP3Nn5ejuzRMCbWJ-&export=download&confirm=t) |
 
