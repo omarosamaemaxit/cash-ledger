@@ -257,7 +257,7 @@ export const STRINGS = {
   'account.entries': { ar: 'حركات الحساب', en: 'Account entries' },
   'account.empty': { ar: 'مفيش حركات على الحساب ده.', en: 'No entries on this account yet.' },
   'account.add': { ar: 'إضافة حركة على الحساب', en: 'Add an entry to this account' },
-  'account.open': { ar: 'عرض التفاصيل ›', en: 'View details ›' },
+  'account.open': { ar: 'عرض التفاصيل ‹', en: 'View details ›' },
 
   'offline.banner': { ar: 'مش متصل بالسيرفر · آخر تحديث {time}', en: 'No connection to the server · last updated {time}' },
   'offline.bannerNever': { ar: 'مش متصل بالسيرفر · بنعرض آخر نسخة محفوظة على الموبايل.', en: 'No connection to the server · showing the copy saved on the phone.' },

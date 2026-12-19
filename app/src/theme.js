@@ -58,7 +58,10 @@ function build(c, rtl, dense = false) {
     tabsInner:{flexDirection:row, gap:3, width:'100%', maxWidth:1020},
     // A wide window is a desktop program, not a stretched phone: navigation is a column of its own
     // on the leading edge (the right, in Arabic), and the ledger sits beside it.
-    desktop:{flex:1, flexDirection:'row', direction:'ltr', backgroundColor:c.surface},
+    // The shell follows the text direction: in Arabic the navigation sits on the right, in English
+    // on the left, and the workspace takes the other side. Children are always rendered
+    // navigation-then-workspace; row-reverse is what puts the navigation first on the right.
+    desktop:{flex:1, flexDirection: rtl?'row-reverse':'row', direction:'ltr', backgroundColor:c.surface},
     sideNav:{width:dense?228:248, backgroundColor:c.panel, borderColor:c.line, paddingVertical:18, paddingHorizontal:12, gap:4, ...(rtl?{borderLeftWidth:1}:{borderRightWidth:1})},
     sideBrand:{paddingHorizontal:10, paddingBottom:16, gap:2},
     navItem:{flexDirection:'row', alignItems:'center', gap:10, minHeight:44, borderRadius:12, paddingHorizontal:12},
@@ -86,10 +89,12 @@ function build(c, rtl, dense = false) {
     listRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.line,borderRadius:16,padding:dense?12:13,gap:7},
     // A wide screen has room beside the entry, not above it: the amount, the facts and the
     // buttons sit on one line instead of stacking into a tall, half-empty card.
-    listRowWide:{flexDirection:'row',alignItems:'center',gap:18,paddingVertical:12},
-    rowHead:{minWidth:132,gap:4,alignItems:'flex-start'},
-    rowFacts:{flex:1,minWidth:200,gap:4},rowFactsStack:{gap:7},
-    rowActions:{flexShrink:0,justifyContent:'flex-end',maxWidth:'52%'},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:end},in:{color:c.mint},out:{color:c.red},
+    listRowWide:{flexDirection:'row',alignItems:'center',flexWrap:'wrap',gap:18,paddingVertical:12},
+    rowHead:{minWidth:110,gap:4,alignItems:'flex-start'},
+    rowFacts:{flex:1,minWidth:150,gap:4},rowFactsStack:{gap:7},
+    // The buttons keep their own line when the card is narrow (an entry in the home column, or
+    // English labels, which are longer than the Arabic ones), instead of running off the card.
+    rowActions:{flexShrink:1,flexGrow:0,justifyContent:'flex-end',maxWidth:'100%'},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:end},in:{color:c.mint},out:{color:c.red},
     badge:{borderRadius:15,paddingHorizontal:8,paddingVertical:3,fontSize:11,fontWeight:'800',color:c.mint,backgroundColor:c.tint,textAlign:start},
     modal:{flex:1,justifyContent:'center',padding:20,backgroundColor:c.backdrop}, modalCard:{width:'100%',maxWidth:450,alignSelf:'center',backgroundColor:c.panel,padding:18, borderColor:c.line,borderWidth:1,borderRadius:22,gap:14},
     preview:{width:70,height:61,borderRadius:10,backgroundColor:c.base}, receipt:{width:'100%',height:290,backgroundColor:c.base,borderRadius:12},

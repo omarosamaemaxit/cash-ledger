@@ -432,7 +432,8 @@ function LedgerApp() {
     <View style={s.sideFoot}><T style={s.label}>{who?.name||''}</T><T style={s.small}>{who?.username||''}</T></View>
   </View>;
   const main = <View style={s.workspace}>{panel}</View>;
-  return <View style={s.desktop}>{rtl?<>{nav}{main}</>:<>{main}{nav}</>}</View>;
+  // Navigation first, always: the shell's direction decides which edge that is.
+  return <View style={s.desktop}>{nav}{main}</View>;
 }
 
 // Says plainly that what is on screen came from the phone, and when it was last true.
