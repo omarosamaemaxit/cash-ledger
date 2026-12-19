@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createTLS } from 'node:https';
 import { ApiError } from './state.mjs';
 import { LoginGuard } from './login-guard.mjs';
-import { PRIVACY_HTML } from './privacy.mjs';
+import { privacyHtml } from './privacy.mjs';
 
 const MEG = 1024 * 1024;
 function send(res, status, data) {
@@ -46,6 +46,8 @@ async function readJSON(req, max) {
 
 export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
   const loginGuard = new LoginGuard({ logger: log, proxies });
+  // The policy page is built once per server from PRIVACY_CONTACT, which each host sets itself.
+  const privacyPage = privacyHtml(process.env.PRIVACY_CONTACT);
   let uploads = 0;
   return (tls ? createTLS : createServer)({ ...tls, requestTimeout: 45_000, headersTimeout: 10_000, connectionsCheckingInterval: 1000 }, async (req, res) => {
     res.setHeader('cache-control', 'private, no-store');
@@ -59,7 +61,7 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
     const path = req.url?.split('?')[0];
     const method = req.method, token = bearer(req);
     try {
-      if ((method === 'GET' || method === 'HEAD') && (path === '/privacy' || path === '/privacy/')) return sendHTML(res, PRIVACY_HTML, method === 'HEAD');
+      if ((method === 'GET' || method === 'HEAD') && (path === '/privacy' || path === '/privacy/')) return sendHTML(res, privacyPage, method === 'HEAD');
       if (method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
       if (method === 'GET' && path === '/readyz' && ledger.ready) {
         try { await ledger.ready(); } catch { throw new ApiError(503, 'NOT_READY'); }

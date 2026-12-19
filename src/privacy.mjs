@@ -2,7 +2,15 @@
 // no external assets, no tracking. Served by GET /privacy from the API itself.
 const UPDATED_AR = '18 ديسمبر 2026';
 const UPDATED_EN = '18 December 2026';
-const CONTACT = 'omarosama.emaxit@gmail.com';
+
+// Whoever hosts this ledger sets the contact address; nothing is baked in here. With no address
+// the page simply asks the reader to go through their own system administrator.
+const escapeHtml = v => String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export function privacyContact(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text || text.length > 120 || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return text;
+}
 
 const style = `
 :root{--base:#F5F7F5;--panel:#FFFFFF;--line:#D5E3D9;--text:#10241A;--muted:#54695C;--mint:#0B6B3A;--header:#07522C;--onGreen:#CDEBD9;--tint:#E4F2E9}
@@ -34,7 +42,7 @@ footer p{margin:0 0 6px}
 @media (max-width:520px){article{padding:16px}header{padding:20px 16px}h1{font-size:24px}}
 `;
 
-const arabic = `
+const arabic = contact => `
 <article lang="ar" dir="rtl">
   <h2>سياسة الخصوصية</h2>
   <p class="lead">تطبيق «حركة أموال الشركة» (Cash Ledger) — <code>com.omar.cashledger.mobile</code></p>
@@ -61,12 +69,12 @@ const arabic = `
   <p>تبقى البيانات على سيرفر الشركة إلى أن يحذفها مالك النظام. يأخذ السيرفر نسخة احتياطية يومية على نفس السيرفر، ويحتفظ بها 14 يوماً افتراضياً. حذف الحساب لا يحذف الحركات المسجَّلة باسمه، لأن سجل الدفتر يبقى للأغراض المحاسبية.</p>
 
   <h3>كيف تطلب حذف بياناتك</h3>
-  <p>اطلب من مسؤول النظام في شركتك حذف حسابك وبياناتك من السيرفر، أو راسل المطوّر على <a href="mailto:${CONTACT}">${CONTACT}</a> وسنوجّه الطلب إلى مسؤول السيرفر. حذف التطبيق من الهاتف يمسح عنوان السيرفر ورمز الجلسة من الجهاز فقط، ولا يمسح شيئاً على السيرفر.</p>
+  <p>اطلب من مسؤول النظام في شركتك حذف حسابك وبياناتك من السيرفر${contact?`، أو راسل الجهة المسؤولة عن هذا السجل على <a href="mailto:${escapeHtml(contact)}">${escapeHtml(contact)}</a> وسيوجّه الطلب إلى مسؤول السيرفر.`:'.'} حذف التطبيق من الهاتف يمسح عنوان السيرفر ورمز الجلسة من الجهاز فقط، ولا يمسح شيئاً على السيرفر.</p>
 
   <div class="note">هذه الصفحة لا تحتوي على أي تتبّع أو إعلانات أو نصوص برمجية، ولا تُسجَّل زيارتها.</div>
 </article>`;
 
-const english = `
+const english = contact => `
 <article lang="en" dir="ltr">
   <h2>Privacy policy</h2>
   <p class="lead">Company Cash Ledger — <code>com.omar.cashledger.mobile</code></p>
@@ -93,12 +101,14 @@ const english = `
   <p>Data stays on the company server until the system owner deletes it. The server takes a daily backup on the same server and keeps it 14 days by default. Deleting an account does not delete the entries recorded under it, because the ledger record is kept for accounting purposes.</p>
 
   <h3>How to have your data removed</h3>
-  <p>Ask your company's system administrator to delete your account and its data from the server, or write to the developer at <a href="mailto:${CONTACT}">${CONTACT}</a> and we will pass the request to the server administrator. Removing the app from the phone clears only the server address and session token on the device; it deletes nothing on the server.</p>
+  <p>Ask your company's system administrator to delete your account and its data from the server${contact?`, or write to whoever runs this ledger at <a href="mailto:${escapeHtml(contact)}">${escapeHtml(contact)}</a> and they will pass the request to the server administrator.`:'.'} Removing the app from the phone clears only the server address and session token on the device; it deletes nothing on the server.</p>
 
   <div class="note">This page carries no tracking, advertising or scripts, and visits to it are not logged.</div>
 </article>`;
 
-export const PRIVACY_HTML = `<!doctype html>
+export function privacyHtml(raw) {
+const contact = privacyContact(raw);
+return `<!doctype html>
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
@@ -115,13 +125,14 @@ export const PRIVACY_HTML = `<!doctype html>
   <p class="sub">سياسة الخصوصية · Privacy policy</p>
 </div></header>
 <main><div class="wrap">
-${arabic}
-${english}
+${arabic(contact)}
+${english(contact)}
 </div></main>
 <footer><div class="wrap">
   <p>آخر تحديث: ${UPDATED_AR} · Last updated: ${UPDATED_EN}</p>
-  <p>للتواصل · Contact: <a href="mailto:${CONTACT}">${CONTACT}</a></p>
+  ${contact?`<p>للتواصل · Contact: <a href="mailto:${escapeHtml(contact)}">${escapeHtml(contact)}</a></p>`:''}
 </div></footer>
 </body>
 </html>
 `;
+}

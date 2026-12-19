@@ -37,6 +37,7 @@ services:
     environment:
       <<: *pg
       ENABLE_WRITES: ${V2_ENABLE_WRITES:-false}
+      PRIVACY_CONTACT: ${PRIVACY_CONTACT:-}
       TRUSTED_PROXY_IPS: ${V2_TRUSTED_PROXY_IPS:-}
       PORT: "6100"
       BIND_HOST: 0.0.0.0

@@ -101,5 +101,5 @@ git push
 
 - Index file id: `1hRjHp9DNRqT3kQrb0NIJAY_9lRH2AtDU`
 - Index public URL: `https://drive.google.com/uc?export=download&id=1hRjHp9DNRqT3kQrb0NIJAY_9lRH2AtDU`
-- Drive account: `omarosama.emaxit@gmail.com`
+- Drive account: the account that owns the release index
 - Kept builds: 5
