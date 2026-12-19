@@ -35,6 +35,15 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### Cash Ledger name and icon (mobile 2.0.0)
+
+- The launcher name is **Cash Ledger**. The title inside the app is unchanged, in Arabic as before.
+- New icon: three ledger lines on the brand deep green `#094507`. `app/assets/icon.png` is the
+  1024 artwork; `app/assets/foreground.png` is the adaptive foreground, the same three lines placed
+  inside Android's 72/108 safe zone, over `adaptiveIcon.backgroundColor: '#094507'`, so the launcher's
+  mask crops the background and never the lines.
+- No server change. 2.0.0 talks to the same API as 1.9.0.
+
 ### Recurring entries, a monthly chart and a PDF statement (mobile 1.9.0)
 
 Three additions he picked:

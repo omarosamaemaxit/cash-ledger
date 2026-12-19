@@ -11,11 +11,11 @@ const withResizeable = config => withAndroidManifest(config, cfg => {
 });
 module.exports = {
   expo: {
-    name: 'حركة أموال الشركة', slug: 'cash-ledger-mobile', version: '1.9.0', orientation: 'default',
+    name: 'Cash Ledger', slug: 'cash-ledger-mobile', version: '2.0.0', orientation: 'default',
     owner: 'omarosamaemaxit',
     userInterfaceStyle: 'automatic', backgroundColor: '#F5F7F5', assetBundlePatterns: ['**/*'],
     icon: './assets/icon.png',
-    android: { package: 'com.omar.cashledger.mobile', versionCode: 13, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#101b18' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
+    android: { package: 'com.omar.cashledger.mobile', versionCode: 14, adaptiveIcon: { foregroundImage: './assets/foreground.png', backgroundColor: '#094507' }, blockedPermissions: ['android.permission.RECORD_AUDIO'] },
     ios: { bundleIdentifier: 'com.omar.cashledger.mobile', supportsTablet: true, infoPlist: { NSAppTransportSecurity: { NSAllowsLocalNetworking: privateHttp } } },
     androidStatusBar: { backgroundColor: '#073205', barStyle: 'light-content' },
     web: { bundler: 'metro' },
