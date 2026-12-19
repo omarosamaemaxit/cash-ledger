@@ -39,6 +39,37 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### A PDF document on an entry, read inside the app (mobile 2.4.0)
+
+A document is not always a photo. An entry can now carry a PDF beside its photos: the supplier's
+invoice, a signed contract, a receipt that arrived by email.
+
+- **Attaching.** From the entry screen while recording, or from the entry afterwards: pick a PDF,
+  up to **10 MB** (the ceiling the server enforces; the app checks it first so a scan never starts
+  an upload that will be refused). One document per entry; attaching another replaces it.
+- **Reading it inside the app.** The server renders the PDF's pages to JPEG when it arrives — with
+  MuPDF compiled to WebAssembly, so there is no native build and no font package to install — and
+  the app shows them page by page through the same image path the receipt photos already use.
+  Arabic in a PDF renders correctly, which a plain PDF library does not always manage.
+- **The original is kept.** The file is stored byte for byte and served at
+  `GET /v1/transactions/:id/document` as `application/pdf`, so a print or a share still hands over
+  the real document rather than a picture of it.
+- **Removing.** The document can be taken off an entry at any time; the pages and the file go with
+  it, and the audit keeps who did it and when.
+- **Same rules as the rest.** Owner and member can attach and remove; a viewer is refused on the
+  server. Money in carries no document, so an entry holding one has to lose it before it can
+  become money in. Attaching needs the server: a PDF is not queued on the phone the way an entry
+  is.
+- **A long file.** The first 30 pages are rendered for reading; the whole file is still stored and
+  served, and the app says how many pages the document holds.
+- **Audit.** Every attach, replace and remove writes one `transaction_edits` row with the actor,
+  the time and what changed, exactly like an edit.
+- **Upgrade.** Migration 008 runs on startup inside one transaction: it adds two tables and widens
+  the audit action list. Existing entries, photos, documents and actors are untouched.
+
+This release needs the server from the same commit. Against an older API the document buttons
+answer 404; everything else keeps working.
+
 ### Editing a recorded entry, and its document afterwards (mobile 2.3.0)
 
 An entry no longer freezes the moment it is saved. He records the expense now and adds the paper
@@ -58,10 +89,8 @@ later: the amount, the date, the account, the reason, the note and the photos al
   `DELETE /v1/transactions/:id/receipts/:position` takes one off; the remaining photos close the
   gap so the app keeps asking for a photo by its place, 0..count-1. Money in carries no document,
   so an entry that holds photos has to lose them before it can become money in.
-- **The document is a photo.** JPEG, up to four per entry, 4 MB each — the rule the entry form
-  already followed. A PDF is not accepted: the API stores receipts as `.jpg` and serves them as
-  `image/jpeg`, so a PDF needs a stored type, its own validation, a different content type on read,
-  a document picker and a viewer in the app. That is a separate piece of work, not a setting.
+- **The document is a photo here.** JPEG, up to four per entry, 4 MB each — the rule the entry form
+  already followed. A PDF arrived in 2.4.0, beside the photos rather than instead of them.
 - **Editing needs the server.** A change is not queued on the phone the way a new entry is; with no
   network the screen says so and changes nothing.
 - **Upgrade.** Migration 007 runs on startup inside one transaction and only adds a table, an index

@@ -168,6 +168,37 @@ On a server deployed minutes earlier on 2.2.0, with nothing recorded on it yet, 
 be skipped and the other three are the whole update. The app from the same release is what shows the
 edit screen; an older app keeps working and simply has no edit button.
 
+## A PDF document on an entry (mobile 2.4.0)
+
+An entry can carry one PDF beside its photos, up to 10 MB. Migration 008 adds `entry_documents`
+(the original file, its name, its page count) and `document_pages` (the rendered pages), and widens
+the `transaction_edits` action list.
+
+- `PUT /v1/transactions/:id/document` with `name` and `data` (base64 PDF). The file is checked for
+  the `%PDF-` header and the size, rendered to pages, and stored; attaching again replaces it.
+  `INVALID_DOCUMENT` for anything that is not a PDF, `ENTRY_TAKES_NO_RECEIPTS` on money in,
+  `ENTRY_VOIDED` on a voided entry.
+- `GET /v1/transactions/:id/document` returns the original as `application/pdf`.
+- `GET /v1/transactions/:id/document/pages/:n` returns one rendered page as `image/jpeg`.
+- `DELETE /v1/transactions/:id/document` takes it off, file and pages included.
+
+Rendering uses `mupdf` (MuPDF as WebAssembly, added to `v2/package.json`), so the API image needs
+no extra system packages. The first 30 pages are rendered; the whole file is stored and served.
+Owner and member attach and remove, a viewer is refused, and every change is audited.
+
+Upgrade an existing deployment with a backup first. Migration 008 only adds two tables and widens a
+constraint; every entry, photo, document and actor is kept.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+The image rebuild is what installs the renderer; on a server deployed minutes earlier with nothing
+recorded yet, the backup line can be skipped and the other three are the whole update.
+
 ## Test, then switch
 
 1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with no accounts, no sources and no transactions, so the first thing to do after creating the owner is add one account and one money-in source from the app's Settings. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
@@ -186,7 +217,7 @@ set the value and run `docker compose --env-file v2/.env -f v2/compose.yml up -d
 
 ## API contracts and audit
 
-Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged, and each transaction row now also carries `editedBy` and `editedAt`. Editing: `PATCH /v1/transactions/:id`, `POST /v1/transactions/:id/receipts`, `DELETE /v1/transactions/:id/receipts/:position` (owner and member). Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Recurring rules: `GET /v1/recurring` for anyone signed in, and owner-only `POST /v1/recurring` with `id`, `kind`, `cents`, `account`, `source`, `note` and `day`, `PATCH /v1/recurring/:id` with `active`, and `DELETE /v1/recurring/:id`. Each transaction row now also carries `recurring`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
+Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged, and each transaction row now also carries `editedBy`, `editedAt` and `document` (name, pages, rendered pages, size, or null). Editing: `PATCH /v1/transactions/:id`, `POST /v1/transactions/:id/receipts`, `DELETE /v1/transactions/:id/receipts/:position` (owner and member). Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Recurring rules: `GET /v1/recurring` for anyone signed in, and owner-only `POST /v1/recurring` with `id`, `kind`, `cents`, `account`, `source`, `note` and `day`, `PATCH /v1/recurring/:id` with `active`, and `DELETE /v1/recurring/:id`. Each transaction row now also carries `recurring`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
 
 ## Daily backups and restore
 
