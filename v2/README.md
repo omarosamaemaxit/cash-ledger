@@ -138,6 +138,36 @@ The 1.9.0 app needs this server for the recurring screen. Against an older API t
 server has to be updated first; the statement, the chart, the filters and the offline queue keep
 working, because the app treats the missing route as "no rules yet" rather than a failed sync.
 
+## Editing a recorded entry and its document (mobile 2.3.0)
+
+An entry stays editable after it is saved, and its photos can arrive long after it was recorded.
+Migration 007 adds `transaction_edits` (one row per change: actor, time, and both sides of the
+change), plus `edited_by`, `edited_user_id` and `edited_at` on `transactions` for the list.
+
+The routes, all of them owner and member, never a viewer (`ROLE_READ_ONLY`):
+
+- `PATCH /v1/transactions/:id` with any of `kind`, `cents`, `date`, `account`, `source`, `note`.
+  Only what is sent changes. The same list rules as a new entry apply; a voided entry answers
+  `ENTRY_VOIDED`, and an entry holding photos cannot become money in (`ENTRY_HAS_RECEIPTS`).
+- `POST /v1/transactions/:id/receipts` with `images` (1 to 4 JPEG base64), appended in order;
+  `TOO_MANY_RECEIPTS` past four, `ENTRY_TAKES_NO_RECEIPTS` on money in.
+- `DELETE /v1/transactions/:id/receipts/:position` takes one photo off and closes the gap, so the
+  positions stay 0..count-1. The file itself is removed after the commit.
+
+Upgrade an existing deployment with a backup first. Migration 007 only adds a table, an index and
+three columns; every entry, receipt and actor is kept.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+On a server deployed minutes earlier on 2.2.0, with nothing recorded on it yet, the backup line can
+be skipped and the other three are the whole update. The app from the same release is what shows the
+edit screen; an older app keeps working and simply has no edit button.
+
 ## Test, then switch
 
 1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with no accounts, no sources and no transactions, so the first thing to do after creating the owner is add one account and one money-in source from the app's Settings. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
@@ -156,7 +186,7 @@ set the value and run `docker compose --env-file v2/.env -f v2/compose.yml up -d
 
 ## API contracts and audit
 
-Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged. Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Recurring rules: `GET /v1/recurring` for anyone signed in, and owner-only `POST /v1/recurring` with `id`, `kind`, `cents`, `account`, `source`, `note` and `day`, `PATCH /v1/recurring/:id` with `active`, and `DELETE /v1/recurring/:id`. Each transaction row now also carries `recurring`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
+Ledger routes, cent units, receipt JPEG rules and response shapes are unchanged, and each transaction row now also carries `editedBy` and `editedAt`. Editing: `PATCH /v1/transactions/:id`, `POST /v1/transactions/:id/receipts`, `DELETE /v1/transactions/:id/receipts/:position` (owner and member). Login now expects `POST /v1/auth/login` body `{ "username": "omar", "password": "…" }`, not a device credential. The options/activation routes are retired. Owner-only management: `GET /v1/admin/users`, `POST /v1/admin/users` with `username`, `name`, `password`, optional `role` (default member), `POST /v1/admin/users/:id/deactivate`, `PUT /v1/admin/users/:id/password` with `password`. `GET /v1/accounts` also returns `outSources` beside `sources`, and each account's `entries` count. Owner-only additions: `POST /v1/accounts` with `name` and `opening`, `DELETE /v1/accounts/:name`, `POST /v1/categories` with `kind` (`in` or `out`) and `name`, `DELETE /v1/categories/:kind/:name`, and `DELETE /v1/transactions/:id`. Recurring rules: `GET /v1/recurring` for anyone signed in, and owner-only `POST /v1/recurring` with `id`, `kind`, `cents`, `account`, `source`, `note` and `day`, `PATCH /v1/recurring/:id` with `active`, and `DELETE /v1/recurring/:id`. Each transaction row now also carries `recurring`. Money in must name a source from its list; a money-out reason is a label on the entry, so an entry keeps a reason the owner has since removed from the list. Timestamps and acting account IDs are recorded for opening balances, transactions, voids, source additions and account management. Postgres stores receipt ownership, order, size, checksum and file reference. Voids preserve the audit row and image bytes but remove it from balances and active image reads. A same-user retry against a voided ID returns `duplicate:true`; the row cannot be resurrected.
 
 ## Daily backups and restore
 

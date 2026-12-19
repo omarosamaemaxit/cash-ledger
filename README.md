@@ -39,6 +39,37 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### Editing a recorded entry, and its document afterwards (mobile 2.3.0)
+
+An entry no longer freezes the moment it is saved. He records the expense now and adds the paper
+later: the amount, the date, the account, the reason, the note and the photos all stay open.
+
+- **What can change.** The amount, the date, the account, the reason from the expense list, the
+  note, and the entry's photos, on an expense and on money in alike. A voided entry is refused
+  (`ENTRY_VOIDED`): it is not part of the ledger any more.
+- **Who.** Owner and member. A viewer is refused on the server with `ROLE_READ_ONLY`, the same as
+  every other write; the app also hides the button.
+- **Every change is kept.** One `transaction_edits` row per change carries the actor, the time and
+  both sides of what changed, so the numbers stay worth trusting. The entry row also carries
+  `edited_by` and `edited_at`, and the list says "اتعدّلت بواسطة …" under the entry. Saving the form
+  without changing anything writes no history. A real delete of an entry (or of its account) keeps
+  that history, the way an account's audit row keeps its name after the account is gone.
+- **The document.** `POST /v1/transactions/:id/receipts` appends one to four photos and
+  `DELETE /v1/transactions/:id/receipts/:position` takes one off; the remaining photos close the
+  gap so the app keeps asking for a photo by its place, 0..count-1. Money in carries no document,
+  so an entry that holds photos has to lose them before it can become money in.
+- **The document is a photo.** JPEG, up to four per entry, 4 MB each — the rule the entry form
+  already followed. A PDF is not accepted: the API stores receipts as `.jpg` and serves them as
+  `image/jpeg`, so a PDF needs a stored type, its own validation, a different content type on read,
+  a document picker and a viewer in the app. That is a separate piece of work, not a setting.
+- **Editing needs the server.** A change is not queued on the phone the way a new entry is; with no
+  network the screen says so and changes nothing.
+- **Upgrade.** Migration 007 runs on startup inside one transaction and only adds a table, an index
+  and three columns. Existing entries, their photos and their actors are untouched.
+
+This release needs the server from the same commit. Against an older API the edit button answers
+404 and the screen says the server has to be updated first; everything else keeps working.
+
 ### A clean install starts empty, and the first run creates the owner (mobile 2.2.0)
 
 Everything the repository used to seed is gone: no accounts, no source labels, no users, no
