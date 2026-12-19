@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, AppState, BackHandler, Easing, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, BackHandler, Easing, Image, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
@@ -8,6 +8,7 @@ import { APIError, apiFor, cairoDate, latin, newest, parseAddress, parseCents, p
 import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
 import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
+import { KeyboardForm } from './keyboard';
 import { ThemeProvider, useTheme } from './theme';
 import { publishWidget } from './widget-publish';
 import { clearServer, readServer, writeServer } from './server';
@@ -334,7 +335,7 @@ function LedgerApp() {
   return <View style={[s.frame, wide&&s.wideFrame]}>
     <View style={s.header}><Brand who={who?.name}/></View>
     <PageTransition routeKey={page + ':' + (account || '') + ':' + (editing?.id || '')} direction={direction}>
-    <ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
+    <KeyboardForm style={s.content} contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
       {(!online||summary.pending>0||summary.rejected>0) && <OfflineBanner lastSync={lastSync} online={online} summary={summary} syncing={syncing} busy={busy} onRetry={()=>void flushQueue()}/>}
       {flash?<Notice warning text={t(flash)}/>:null}
@@ -362,7 +363,7 @@ function LedgerApp() {
         </>}
       </>}
       </>}
-    </ScrollView>
+    </KeyboardForm>
     </PageTransition>
     <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(x=><Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected:x.id===page }} onPress={()=>go(x.id)} style={[s.tab,x.id===page&&s.tabActive]}><T style={[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>)}</View></View>
   </View>;
@@ -425,7 +426,7 @@ function AddressScreen({onReady}) {
     } catch(e) { setError(e?.code||'REQUEST_ERROR'); }
     finally { setBusy(false); }
   }
-  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
+  return <KeyboardForm style={s.frame} contentContainerStyle={s.scroll}>
     <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.heroMuted}>{t('address.subtitle')}</T></View>
     <View style={s.card}>
       <Heading>{t('address.title')}</Heading>
@@ -435,7 +436,7 @@ function AddressScreen({onReady}) {
       <Button title={busy?t('address.checking'):t('address.check')} disabled={busy||!value.trim()} onPress={submit}/>
     </View>
     <LanguageSwitch/>
-  </ScrollView></KeyboardAvoidingView>;
+  </KeyboardForm>;
 }
 
 function Login({hint,onLogin,onUnlock,onChangeServer}) {
@@ -451,7 +452,7 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
     catch(e){setError(e.code==='UNLOCK_FAILED'?'login.biometricFailed':(e.code||'REQUEST_ERROR'));}
     finally{setWorking(false);}
   }
-  return <KeyboardAvoidingView style={s.frame} behavior={Platform.OS==='ios'?'padding':undefined}><ScrollView style={s.content} keyboardShouldPersistTaps="handled" contentContainerStyle={s.scroll}>
+  return <KeyboardForm style={s.frame} contentContainerStyle={s.scroll}>
     <View style={[s.hero,{minHeight:142,justifyContent:'center'}]}><Brand/><T style={s.heroMuted}>{t('login.subtitle')}</T></View>
     {cfg?.http&&supported&&<Notice warning text={cfg.allowed?t('app.privateNotice'):t('err.INSECURE')}/>}
     {!cfg&&<Notice text={t('login.badServer')}/>}
@@ -467,7 +468,7 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
     <LanguageSwitch/>
     {cfg&&<T style={s.small}>{t('login.serverAddress',{url:cfg.url})}</T>}
     {onChangeServer&&<Button variant="secondary" title={t('app.changeServer')} onPress={onChangeServer}/>}
-  </ScrollView></KeyboardAvoidingView>;
+  </KeyboardForm>;
 }
 
 function Row({row, onVoid, onReceipt, onEdit, onDelete}){

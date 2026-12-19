@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { useRevealField } from './keyboard';
 import { useTheme } from './theme';
 
 export const T = ({children,style,...props}) => {const {s}=useTheme();return <Text {...props} style={[s.copy,s.rtl,style]}>{children}</Text>;};
@@ -11,9 +12,14 @@ export function Button({ title, onPress, variant='primary', disabled, style, sel
     <Text style={[s.buttonText,variant==='secondary'&&s.inverse, variant==='danger'&&s.dangerText]}>{title}</Text>
   </Pressable>;
 }
-export function Field({label,style,...props}) {
+// A label and its input. Taking focus scrolls the input into the part of the screen the
+// keyboard has left, which on Android it has to be told about: the window no longer shrinks.
+export function Field({label,style,onFocus,...props}) {
   const {c,s}=useTheme();
-  return <View style={s.field}><T style={s.label}>{label}</T><TextInput accessibilityLabel={label} placeholderTextColor={c.muted} style={[s.input,style]} {...props}/></View>;
+  const reveal=useRevealField();
+  const input=useRef(null);
+  return <View style={s.field}><T style={s.label}>{label}</T><TextInput ref={input} accessibilityLabel={label} placeholderTextColor={c.muted} style={[s.input,style]} {...props}
+    onFocus={event=>{onFocus?.(event);reveal?.(input.current);}}/></View>;
 }
 export function Picks({title, options, value, onSelect}) {
   const {s}=useTheme();

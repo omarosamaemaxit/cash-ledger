@@ -37,6 +37,25 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### Keyboard and the field you are typing in (mobile 2.1.1)
+
+On a tablet the keyboard covered the field being typed in. It showed up first on the
+server-address screen of setup, where the keyboard hid the input completely.
+
+- The app now makes room for the keyboard itself: the scrolling column ends where the keyboard
+  starts, and the field that takes focus is scrolled above it with a little room to spare.
+- This covers every form, not only setup: sign-in, a new entry, the filters, a statement's date
+  range, opening balances, accounts, lists, users and recurring rules. Every text input in the
+  app is the same `Field` inside the same scrolling column, so they all move together.
+- Android with edge-to-edge (Expo SDK 54 and later) no longer shrinks the window for the
+  keyboard, which is why the old `KeyboardAvoidingView` on the two setup screens did nothing on
+  Android. `app/src/keyboard.jsx` replaces it: `app/src/keyboard-inset.mjs` works out how much
+  of the window the keyboard covers from the numbers React Native reports, and
+  `app/test/keyboard.test.mjs` covers that arithmetic.
+- With the keyboard closed the layout is exactly as before, in both themes and both languages.
+
+No server change and no migration: 2.1.1 talks to the same API as 2.1.0.
+
 ### Home-screen widget (mobile 2.1.0)
 
 A four-cell-wide widget with today's money in and money out, and a `+` that opens the entry screen.
