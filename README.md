@@ -20,7 +20,7 @@ An Arabic native mobile cash ledger with its own PostgreSQL database. This repos
 
 ## Mobile app
 
-The native app lives in `app/`. It defaults to `https://cash.inmyhome.qzz.io`. If testing the v2 API on a different HTTPS hostname, set `EXPO_PUBLIC_API_URL` in `app/.env`. The value is compiled into the APK and must not contain credentials. Keep `EXPO_PUBLIC_ALLOW_INSECURE_HTTP=false` for public access. Username/password requires a new APK; the previous version uses a different login contract. The API URL remains configurable.
+The native app lives in `app/`. No server address is compiled into it: on first start it asks for one, checks it, and keeps it, so the same APK serves any host. Keep `EXPO_PUBLIC_ALLOW_INSECURE_HTTP=false` for public access; a plain-http address is accepted only on a private network. Username/password requires this release or newer; the 1.5.x APK uses a different login contract.
 
 ```sh
 cd app
@@ -37,6 +37,34 @@ npx expo prebuild --platform android
 cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
+
+### A clean install starts empty, and the first run creates the owner (mobile 2.2.0)
+
+Everything the repository used to seed is gone: no accounts, no source labels, no users, no
+transactions. A fresh clone against an empty database comes up empty, and a fresh install of the
+APK walks the first person through creating the owner.
+
+- The two migrations that carried the first deployment's own rows now write nothing. A database
+  that already applied them keeps every row: `v2/db.mjs` re-bases the digest recorded for those two
+  files instead of re-running them, so an existing server starts on this release unchanged.
+- `GET /v1/auth/bootstrap` says whether a server still needs its owner; `POST /v1/auth/bootstrap`
+  creates that owner and signs them in, in one step. It is refused as soon as an active owner
+  exists (`OWNER_ALREADY_EXISTS`), and the password goes through the same policy as every other.
+- The app asks that question once a server address is accepted, and again on a saved address at
+  start. On an empty server it shows **أول مستخدم** / **First user** - display name, username,
+  password twice - instead of a sign-in form. An older server answers 404 there, which the app
+  reads as "this server has users" and shows the normal sign-in form.
+- After the owner exists the ledger is still empty: the owner adds an account and a money-in source
+  from Settings, and the home screen says so instead of showing zeros.
+
+The console path (`admin.mjs bootstrap-owner`) still exists for a server with no phone at hand, and
+refuses a second owner the same way. Two tests prove the path: `v2/test/fresh.test.mjs` goes from an
+empty database to a first owner over HTTP, and `v2/test/postgres.test.mjs` upgrades a database that
+already holds the old seeded rows without losing one of them.
+
+This release needs the server from the same commit for the two bootstrap routes. Against an older
+API the app still signs in normally; the 2.1.1 app against a 2.2.0 server signs in normally too,
+but it cannot create a first owner, so a brand-new server needs 2.2.0 or the console command.
 
 ### Keyboard and the field you are typing in (mobile 2.1.1)
 

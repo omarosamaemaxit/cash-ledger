@@ -1,6 +1,40 @@
 # Cash Ledger v2 on PostgreSQL
 
-Clean start. No Google credentials, APIs or migration. This Compose project uses its own containers, network and volumes. It can be tested without changing the existing deployment. It starts with the four account names, blank opening balances, starter source labels, zero usable sign-in accounts, zero transactions and zero receipt files. No external data is imported. Only PostgreSQL is the ledger.
+Clean start. No Google credentials, APIs or migration. This Compose project uses its own containers, network and volumes. It can be tested without changing the existing deployment. It starts with nothing at all: no accounts, no source labels, no users, no transactions and no receipt files. No external data is imported, and the migrations carry no sample rows. Only PostgreSQL is the ledger.
+
+The first owner is created from the app: on a server with no owner, the app's first run asks for the display name, the username and a password instead of showing a sign-in form. The console command `admin.mjs bootstrap-owner` still exists for a setup with no phone at hand; both refuse to create a second owner.
+
+## Brand-new server, from an empty database
+
+Nothing is seeded, so this is the whole path for a fresh host.
+
+```sh
+git clone --branch main --single-branch https://github.com/omarosamaemaxit/cash-ledger.git cash-ledger
+cd cash-ledger
+umask 077
+cp -n v2/.env.example v2/.env
+chmod 600 v2/.env
+nano v2/.env          # fill V2_POSTGRES_ADMIN_PASSWORD and V2_DB_PASSWORD, two different strings
+openssl rand -hex 32  # one of these per password
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+Expected: `{"ok":true,"store":"postgres"}`. The database itself is created by the `db` service on its first start (`v2/ops/init-db.sh`), and the API applies every migration on startup inside one transaction. There is no separate migration command and no seed step. The new database holds no accounts, no sources, no users and no transactions.
+
+### The first owner
+
+Either from the app: install the APK, type this server's HTTPS address, and the app opens on **أول مستخدم** (First user) instead of a sign-in form. Fill the display name, the username and the password twice, and the app creates that owner and signs in.
+
+Or from the server, when no phone is at hand:
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs bootstrap-owner admin 'المالك'
+```
+
+Both routes refuse the moment an active owner exists. `GET /v1/auth/bootstrap` answers `{"ok":true,"needsOwner":true}` while a server has no owner and `false` afterwards, which is how the app knows which screen to show. The ledger is still empty after this: the owner adds an account and a money-in source from the app's Settings before recording anything.
+
+What the host fills in: the two database passwords in `v2/.env`, the HTTPS hostname and `V2_TRUSTED_PROXY_IPS` at the reverse proxy, `V2_ENABLE_WRITES=true` when entries should be accepted, and the first owner's username and display name. The owner's password is typed by whoever creates the owner, never passed as a command argument.
 
 ## Run it on the server first, beside the existing app
 
@@ -106,7 +140,7 @@ working, because the app treats the missing route as "no rules yet" rather than 
 
 ## Test, then switch
 
-1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with four blank account openings and no transactions. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
+1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with no accounts, no sources and no transactions, so the first thing to do after creating the owner is add one account and one money-in source from the app's Settings. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.
 2. Keep `V2_ENABLE_WRITES=false` during read-only testing. When ready for actual ledger writing, set `V2_ENABLE_WRITES=true` and run `docker compose --env-file v2/.env -f v2/compose.yml up -d --no-deps api`. User management is separate and works even while ledger writes are disabled.
 3. Point the intended nginx HTTPS hostname at `http://127.0.0.1:6100`. Run `sudo nginx -t && sudo systemctl reload nginx`, then check `https://<your-host>/readyz` from outside the server. In `app/.env`, set `EXPO_PUBLIC_API_URL` to the intended HTTPS host before building the app. Leave any old separate service untouched until the owner confirms v2 is working. Never write real data to both systems.
 

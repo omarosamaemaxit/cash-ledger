@@ -75,8 +75,9 @@ function LedgerApp() {
   const [exportBusy,setExportBusy]=useState(''), [exportNote,setExportNote]=useState('');
   const [boot,setBoot]=useState(true), [hint,setHint]=useState(''), [savedUnlock,setSavedUnlock]=useState(false);
   // An empty server has nobody to sign in as, so the app asks first and shows the create-owner
-  // screen instead of the sign-in form.
-  const [needsOwner,setNeedsOwner]=useState(false);
+  // screen instead of the sign-in form. null means the answer is not in yet: showing either form
+  // before it arrives would flash the wrong one on the screen the person is about to use.
+  const [needsOwner,setNeedsOwner]=useState(null);
   const [server,setServer]=useState(cfg?.url||'');
   const [data,setData]=useState(null), [notice,setNotice]=useState(''), [busy,setBusy]=useState(false), [hasQueuedRefresh,setHasQueuedRefresh]=useState(0);
   // Offline state: what is waiting on the phone, when the last sync landed, and whether the
@@ -149,7 +150,7 @@ function LedgerApp() {
   useEffect(()=>{
     if(!cfg||token)return;
     let alive=true;
-    setNeedsOwner(false);
+    setNeedsOwner(null);
     void emptyServer(api).then(empty=>{if(alive)setNeedsOwner(empty);});
     return()=>{alive=false;};
   },[server,token]);
@@ -330,6 +331,7 @@ function LedgerApp() {
   }
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!cfg) return <AddressScreen onReady={acceptServer}/>;
+  if(!token&&needsOwner===null) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!token&&needsOwner) return <FirstOwner onCreated={info=>{setNeedsOwner(false);void signedIn(info,false);}} onChangeServer={changeServer}/>;
   if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={changeServer}/>;
 
