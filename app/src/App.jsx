@@ -79,7 +79,7 @@ function Shell() {
 }
 
 function LedgerApp() {
-  const {s,c,t,msg,lang,accent}=useTheme();
+  const {s,c,t,msg,lang,accent,rtl}=useTheme();
   const {width} = useWindowDimensions();
   const wide = width >= 700;
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
@@ -382,8 +382,11 @@ function LedgerApp() {
   const view = data ? {...data, rows: mergeRows(data.rows, queue)} : null;
   const summary = queueSummary(queue);
 
-  return <View style={[s.frame, wide&&s.wideFrame]}>
-    <View style={s.header}><Brand who={who?.name}/></View>
+  const tabButton = x => <Pressable key={x.id} accessibilityRole={wide?'link':'tab'} accessibilityState={{ selected:x.id===page }} onPress={()=>go(x.id)} style={wide?[s.navItem,x.id===page&&s.navItemActive]:[s.tab,x.id===page&&s.tabActive]}><T style={wide?[s.navText,x.id===page&&s.navTextActive]:[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>;
+  // On a wide screen the brand lives in the navigation column, so the top bar carries the page's
+  // own name instead of repeating it.
+  const panel = <>
+    <View style={s.header}>{wide?<T style={s.title}>{tabs.find(x=>x.id===page)?.label||t('app.title')}</T>:<Brand who={who?.name}/>}</View>
     <PageTransition routeKey={page + ':' + (account || '') + ':' + (editing?.id || '')} direction={direction}>
     <KeyboardForm style={s.content} contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
@@ -417,8 +420,19 @@ function LedgerApp() {
       </>}
     </KeyboardForm>
     </PageTransition>
-    <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(x=><Pressable key={x.id} accessibilityRole="tab" accessibilityState={{ selected:x.id===page }} onPress={()=>go(x.id)} style={[s.tab,x.id===page&&s.tabActive]}><T style={[s.tabText,x.id===page&&s.tabTextActive]}>{x.label}</T></Pressable>)}</View></View>
+  </>;
+  // A phone keeps its bottom bar and its single column exactly as it is.
+  if(!wide) return <View style={s.frame}>{panel}
+    <View style={s.tabs} accessibilityRole="tablist"><View style={s.tabsInner}>{tabs.map(tabButton)}</View></View>
   </View>;
+  // A wide window gets the desktop shape: navigation down the leading edge, the ledger beside it.
+  const nav = <View style={s.sideNav} accessibilityRole="navigation">
+    <View style={s.sideBrand}><T style={s.label}>{t('app.title')}</T><T style={s.small}>{t('app.greeting',{name:who?.name||''})}</T></View>
+    {tabs.map(tabButton)}
+    <View style={s.sideFoot}><T style={s.label}>{who?.name||''}</T><T style={s.small}>{who?.username||''}</T></View>
+  </View>;
+  const main = <View style={s.workspace}>{panel}</View>;
+  return <View style={s.desktop}>{rtl?<>{nav}{main}</>:<>{main}{nav}</>}</View>;
 }
 
 // Says plainly that what is on screen came from the phone, and when it was last true.
@@ -597,7 +611,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
   // Rules the server does not know yet come back as null; the button says so plainly.
   const rules=data.rules;
   const running=Array.isArray(rules)?rules.filter(r=>r.active).length:0;
-  return <>
+  const main = <>
     <View style={s.hero}><T style={s.over}>{t('home.total')}</T><T style={s.big}>{money(data.total)}</T><T style={s.heroMuted}>{data.total===null?t('home.totalPending'):t('home.totalHint')}</T>
       {waiting.length>0&&<T style={s.heroMuted}>{t('offline.pending',{n:count(waiting.length)})}</T>}
       {waiting.length>0&&data.total!==null&&<T style={s.heroMuted}>{t('offline.totalWithPending',{amount:money(data.total+net)})}</T>}
@@ -616,9 +630,14 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
       <T style={s.small}>{t('account.open')}</T>
     </Pressable>)}</View>
     <MonthlyChart rows={data.rows}/>
-    <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
-    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} wide={wide} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
+  // What moved sits beside the numbers on a wide screen, and under them on a phone.
+  const side = <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
+    {data.rows.length ? data.rows.slice(0,wide?12:4).map((row,i)=><Row key={row.id||i} row={row} wide={wide} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+  </>;
+  if(!wide) return <>{main}{side}</>;
+  return <View style={s.homeGrid}><View style={s.homeMain}>{main}</View><View style={s.homeSide}>{side}</View></View>;
 }
 
 function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved,onDocument}) {
