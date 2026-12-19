@@ -218,6 +218,31 @@ export class PgLedger {
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
     return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),editedBy:t.edited_by||'',editedAt:t.edited_at?t.edited_at.toISOString():null,receipts:t.receipts,document:t.document||null,voided:t.voided,recurring:t.recurring})),skipped:0};
   }
+  // ---- What other people recorded, told to the owner ----
+  // Newest first, with how many he has not opened yet. Only the owner asks: the notes are his.
+  async notifications(v) {
+    await this.#owner(this.pool,v);
+    const [list,unread]=await Promise.all([
+      this.pool.query(`SELECT id,action,transaction_id,actor_label,direction,amount_cents,account_name,note,
+        to_char(entry_date,'YYYY-MM-DD') AS entry_date,happened_at,(read_at IS NOT NULL) AS seen
+        FROM notifications ORDER BY id DESC LIMIT 100`),
+      this.pool.query('SELECT count(*)::int AS unread FROM notifications WHERE read_at IS NULL'),
+    ]);
+    return {unread:unread.rows[0].unread,items:list.rows.map(n=>({
+      id:Number(n.id),action:n.action,entryId:n.transaction_id,actor:n.actor_label,kind:n.direction,
+      cents:safeInteger(n.amount_cents),account:n.account_name,note:n.note,date:n.entry_date,
+      timestamp:n.happened_at.toISOString(),seen:n.seen}))};
+  }
+  // Opening the list marks what he was shown: everything, or the ids he actually saw.
+  async readNotifications(v,x) {
+    await this.#owner(this.pool,v);
+    const ids=Array.isArray(x?.ids)?x.ids.map(Number).filter(n=>Number.isSafeInteger(n)&&n>0).slice(0,200):[];
+    const now=new Date(this.clock());
+    if(ids.length)await this.pool.query('UPDATE notifications SET read_at=$2 WHERE read_at IS NULL AND id=ANY($1::bigint[])',[ids,now]);
+    else await this.pool.query('UPDATE notifications SET read_at=$1 WHERE read_at IS NULL',[now]);
+    const left=await this.pool.query('SELECT count(*)::int AS unread FROM notifications WHERE read_at IS NULL');
+    return {ok:true,unread:left.rows[0].unread};
+  }
   async #write(v,op,{ownerOnly=false,code='ROLE_CANNOT_VOID'}={}) {
     return tx(this.pool,async db=>{
       await writeLock(db);
@@ -235,7 +260,7 @@ export class PgLedger {
       const prior=(await db.query('SELECT recorded_user_id,voided_at FROM transactions WHERE id=$1',[x.id])).rows[0];
       // Never recycle an ID after void. Same actor retries remain duplicate successes and cannot resurrect it.
       if(prior){if(prior.recorded_user_id!==u.id)throw fail(409,'ID_IN_USE');return {ok:true,duplicate:true};}
-      const a=(await db.query('SELECT id FROM accounts WHERE name=$1',[typeof x.account==='string'?x.account:null])).rows[0];
+      const a=(await db.query('SELECT id,name FROM accounts WHERE name=$1',[typeof x.account==='string'?x.account:null])).rows[0];
       const source=typeof x.source==='string'?x.source.trim():'';
       // Money in must name a source the owner keeps in that list. Money out may name a reason, but
       // a reason is a label on the entry: one he has since removed from the list still records.
@@ -247,6 +272,9 @@ export class PgLedger {
         const storage=await this.receipts.put(bytes);
         await db.query('INSERT INTO receipts(transaction_id,position,storage_id,byte_size,sha256) VALUES($1,$2,$3,$4,$5)',[x.id,i,storage,bytes.length,digest(bytes)]);
       }
+      // Somebody other than the owner recorded it, so the owner hears about it. The entry is
+      // already the ledger's; this only tells him who wrote it and what it was.
+      await this.#noteOwner(db,u,'add',{id:x.id,date:x.date,kind:x.kind,cents:x.cents,account:a.name,note:x.note.trim()});
       return {ok:true};
     });
   }
@@ -271,6 +299,15 @@ export class PgLedger {
     await db.query('INSERT INTO transaction_edits(transaction_id,action,actor_id,actor_label,before_json,after_json,happened_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
       [id,action,u.id,u.display_name,JSON.stringify(before),JSON.stringify(after),now]);
     await db.query('UPDATE transactions SET edited_by=$2,edited_user_id=$3,edited_at=$4 WHERE id=$1',[id,u.display_name,u.id,now]);
+  }
+  // A person other than the owner recorded or changed an entry. The owner gets one note per
+  // entry: who did it, what it was, and the account it touched. A viewer never writes, so only a
+  // member reaches this, and the owner's own work is not news to him.
+  async #noteOwner(db,u,action,entry) {
+    if(u.role==='owner')return;
+    await db.query(`INSERT INTO notifications(action,transaction_id,actor_id,actor_label,direction,amount_cents,account_name,note,entry_date,happened_at)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+      [action,entry.id,u.id,u.display_name,entry.kind,entry.cents,entry.account,entry.note,entry.date,new Date(this.clock())]);
   }
   // A recorded entry stays editable: the amount, the date, the account, the reason or the note.
   // Owner and member alike, whatever the app shows, and never a viewer.
@@ -307,6 +344,7 @@ export class PgLedger {
       if(changed.length){
         const pick=source=>Object.fromEntries(changed.map(key=>[key,source[key]]));
         await this.#recordEdit(db,id,'edit',u,pick(before),pick(after));
+        await this.#noteOwner(db,u,'edit',{id,date:fields.date,kind:fields.kind,cents:fields.cents,account:account.name,note:fields.note});
       }
       return {ok:true,id,changed:changed.length>0};
     });
@@ -497,6 +535,7 @@ export class PgLedger {
       const kind=difference>0?'in':'out', id=txId(x?.id)?x.id:randomBytes(16).toString('hex');
       await db.query(`INSERT INTO transactions(id,booking_date,kind,amount_cents,account_id,source_name,note,recorded_by,recorded_user_id,recorded_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,cairoDay(this.clock()),kind,amount,account.id,RECONCILE_LABEL,note,u.display_name,u.id,new Date(this.clock())]);
+      await this.#noteOwner(db,u,'add',{id,date:cairoDay(this.clock()),kind,cents:amount,account:account.name,note});
       return {ok:true,changed:true,duplicate:false,balance:target,difference,entry:{id,label:RECONCILE_LABEL,kind,cents:amount,note}};
     });
   }

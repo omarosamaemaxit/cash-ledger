@@ -23,6 +23,19 @@ export const STRINGS = {
   'tab.opening': { ar: 'الأرصدة الافتتاحية', en: 'Opening' },
   'tab.settings': { ar: 'الإعدادات', en: 'Settings' },
 
+  // What other people recorded, told to the owner.
+  'notes.title': { ar: 'الإشعارات', en: 'Notifications' },
+  'notes.hint': { ar: 'كل حركة يسجلها حد غيرك بتيجي هنا، والحركة نفسها بتتسجل عادي على طول.', en: 'Every entry somebody else records arrives here; the entry itself saves straight away.' },
+  'notes.empty': { ar: 'لسه مفيش إشعارات.', en: 'Nothing yet.' },
+  'notes.serverOld': { ar: 'الإشعارات محتاجة السيرفر يتحدّث للنسخة الجديدة، وباقي البرنامج شغال عادي.', en: 'Notifications need the server updated to this release; the rest of the app works as it is.' },
+  'notes.recorded': { ar: '{actor} سجّل حركة', en: '{actor} recorded an entry' },
+  'notes.changed': { ar: '{actor} عدّل حركة', en: '{actor} changed an entry' },
+  'notes.what': { ar: '{kind} · {account}', en: '{kind} · {account}' },
+  'notes.new': { ar: 'جديد', en: 'New' },
+  'notes.open': { ar: 'اضغط لعرض الإشعارات', en: 'Tap to open notifications' },
+  'notes.bell': { ar: 'الإشعارات', en: 'Notifications' },
+  'notes.banner': { ar: '{actor} · {kind} {amount} · {account}', en: '{actor} · {kind} {amount} · {account}' },
+
   'first.title': { ar: 'أول مستخدم', en: 'First user' },
   'first.subtitle': { ar: 'السيرفر ده فاضي: مفيش مستخدمين ولا حسابات ولا حركات. اعمل حساب المالك الأول عشان تبدأ.', en: 'This server is empty: no users, no accounts, no entries. Create the owner account to start.' },
   'first.hint': { ar: 'الاسم الظاهر هو اللي بيظهر في البرنامج. اسم المستخدم حروف إنجليزي وأرقام. كلمة السر ٨ حروف على الأقل، والأحسن عبارة طويلة سهلة تفتكرها.', en: 'The display name is what the app shows. The username is Latin letters and numbers. The password is at least 8 characters; a long passphrase you can remember is best.' },

@@ -16,6 +16,8 @@ import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
 import { AccountsAdmin, ListsAdmin } from './Manage';
 import Recurring from './recurring-view';
+import Notifications from './notifications-view';
+import { freshSince, newestId } from './notify.mjs';
 import { MonthlyChart } from './chart-view';
 import { shareStatementPdf } from './pdf';
 import { statementFilename, statementHtml } from './statement-html.mjs';
@@ -79,7 +81,7 @@ function Shell() {
 }
 
 function LedgerApp() {
-  const {s,c,t,msg,lang,accent,rtl}=useTheme();
+  const {s,c,t,msg,money,count,lang,accent,rtl}=useTheme();
   const {width} = useWindowDimensions();
   const wide = width >= 700;
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
@@ -96,6 +98,10 @@ function LedgerApp() {
   // last attempt to reach the server worked at all.
   const [queue,setQueue]=useState([]), [lastSync,setLastSync]=useState(''), [online,setOnline]=useState(true);
   const [syncing,setSyncing]=useState(false), [flash,setFlash]=useState(''), [editing,setEditing]=useState(null);
+  // What other people recorded, told to the owner: the list, the newest id already known so a
+  // check can tell what is new, and the one that landed while he was looking at the app.
+  const [notes,setNotes]=useState(null), [noteFresh,setNoteFresh]=useState(null);
+  const noteTop=useRef(0);
   // The recorded entry open for changes, and the screen it was opened from, so saving returns there.
   const [editingSaved,setEditingSaved]=useState(null);
   // The entry whose PDF is open, read page by page from the server.
@@ -199,6 +205,38 @@ function LedgerApp() {
     cfg=null; api=null;
     setServer('');setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
     setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
+  }
+  // The owner's notes. A server older than this release answers 404 here, which means "this
+  // server cannot tell you yet" rather than a failed sync: the screen says so, and the ledger
+  // itself keeps working exactly as it did.
+  const loadNotes = useCallback(async()=>{
+    if(!token||who?.role!=='owner')return;
+    try{
+      const res=await api.notifications(token);
+      const fresh=freshSince(noteTop.current,res.items);
+      noteTop.current=newestId(res.items);
+      setNotes(res);
+      if(fresh)setNoteFresh(fresh);
+    }catch(e){
+      if(e.code==='NOT_FOUND')setNotes({items:[],unread:0,unsupported:true});
+    }
+  },[token,who]);
+  // The phone asks once a minute while the app is in front, so a member's entry shows up without
+  // him pulling the list. Nothing runs while the app is closed: this is not a push notification.
+  useEffect(()=>{
+    noteTop.current=0;setNotes(null);setNoteFresh(null);
+    if(!token||who?.role!=='owner')return undefined;
+    void loadNotes();
+    const id=setInterval(()=>{ if(AppState.currentState==='active') void loadNotes(); },60_000);
+    return()=>clearInterval(id);
+  },[token,who,loadNotes]);
+  // Opening the list is what marks it read: the badge goes as he looks at it.
+  async function openNotes(){
+    setNoteFresh(null);
+    go('notes');
+    if(who?.role!=='owner'||!token)return;
+    setNotes(n=>n?{...n,unread:0}:n);
+    try{await api.readNotifications(token,[]);}catch{}
   }
   const refresh = useCallback(async()=>{
     if(!token)return;
@@ -386,12 +424,20 @@ function LedgerApp() {
   // On a wide screen the brand lives in the navigation column, so the top bar carries the page's
   // own name instead of repeating it.
   const panel = <>
-    <View style={s.header}>{wide?<T style={s.title}>{tabs.find(x=>x.id===page)?.label||t('app.title')}</T>:<Brand who={who?.name}/>}</View>
+    <View style={s.header}>{wide?<T style={s.title}>{tabs.find(x=>x.id===page)?.label||(page==='notes'?t('notes.title'):t('app.title'))}</T>:<Brand who={who?.name}/>}
+      {who?.role==='owner'&&<Pressable accessibilityRole="button" accessibilityLabel={t('notes.bell')} onPress={()=>void openNotes()} style={({pressed})=>[s.bell,notes?.unread>0&&s.bellOn,pressed&&s.pressed]}>
+        <T style={[s.bellText,notes?.unread>0&&s.bellTextOn]}>{notes?.unread?t('notes.bell')+' '+count(notes.unread):t('notes.bell')}</T>
+      </Pressable>}
+    </View>
     <PageTransition routeKey={page + ':' + (account || '') + ':' + (editing?.id || '')} direction={direction}>
     <KeyboardForm style={s.content} contentContainerStyle={[s.scroll, wide&&s.wideScroll]} refreshControl={<RefreshControl refreshing={busy} onRefresh={refresh} tintColor={c.mint} colors={[c.mint]}/> }>
       {cfg.http&&<Notice warning text={t('app.privateNotice')}/>}
       {(!online||summary.pending>0||summary.rejected>0) && <OfflineBanner lastSync={lastSync} online={online} summary={summary} syncing={syncing} busy={busy} onRetry={()=>void flushQueue()}/>}
       {flash?<Notice warning text={t(flash)}/>:null}
+      {noteFresh&&page!=='notes'&&<Pressable accessibilityRole="button" onPress={()=>void openNotes()} style={({pressed})=>[s.warning,pressed&&s.pressed]}>
+        <T style={s.warnText}>{t('notes.banner',{actor:noteFresh.actor,kind:t(noteFresh.kind==='in'?'row.in':'row.out'),amount:money(noteFresh.cents),account:noteFresh.account})}</T>
+        <T style={s.small}>{t('notes.open')}</T>
+      </Pressable>}
       <Notice text={msg(notice)} onRetry={notice?refresh:undefined} onAddress={(notice==='OFFLINE'||notice==='TIMEOUT')?changeServer:undefined}/>
       {hint?<Notice warning text={msg(hint)}/>:null}
       {page==='pending'&&editing
@@ -402,7 +448,8 @@ function LedgerApp() {
         const total=accounts.length>0&&accounts.every(a=>a.balance!==null)?accounts.reduce((n,a)=>n+a.balance,0):null;
         return {...prev,accounts,total,rows:prev.rows.filter(r=>r.account!==name)};
       })}/>}
-      {page!=='settings' && <>
+      {page==='notes' && <Notifications notes={notes} wide={wide} onBack={back}/>}
+      {page!=='settings' && page!=='notes' && <>
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>

@@ -95,6 +95,9 @@ export function apiFor(cfg, fetcher = fetch, { web = false } = {}) {
     logout: token => request('/v1/auth/logout', { method: 'POST', token }),
     accounts: token => request('/v1/accounts', { token }),
     transactions: (token, includeVoided) => request('/v1/transactions' + (includeVoided ? '?include_voided=1' : ''), { token }),
+    // What other people recorded, told to the owner: the list, and opening it.
+    notifications: token => request('/v1/notifications', { token }),
+    readNotifications: (token, ids) => request('/v1/notifications/read', { method: 'POST', token, body: { ids } }),
     add: (token, body) => request('/v1/transactions', { method: 'POST', token, body, timeout: 75_000 }),
     opening: (token, account, cents) => request('/v1/accounts/opening-balance', { method: 'PUT', token, body: { account, amount: cents / 100 } }),
     // Reconciling an account to the balance the person can see: the server works out the gap and

@@ -199,6 +199,36 @@ curl -fsS http://127.0.0.1:6100/readyz
 The image rebuild is what installs the renderer; on a server deployed minutes earlier with nothing
 recorded yet, the backup line can be skipped and the other three are the whole update.
 
+## What other people record, told to the owner (mobile 2.7.0)
+
+An entry a member records is still saved immediately, exactly as before: no approval step, and the
+balances count it from that moment. What is new is that the owner hears about it. Migration 010 adds
+`notifications`, one row per entry somebody other than the owner wrote.
+
+- `GET /v1/notifications` (owner only) returns the newest 100 notes and `unread`, the number he has
+  not opened. Each item carries who recorded it (`actor`), whether it was recorded or changed
+  (`action`), the direction and the amount, the account, the note on the entry, and the entry's id.
+- `POST /v1/notifications/read` with `{"ids":[1,2]}` marks those; an empty body marks every unopened
+  note. It answers the remaining `unread`.
+- A member's new entry, a member's edit that actually changed something, and a member's
+  reconciliation each write one note. The owner's own work writes none, a save that changed nothing
+  writes none, and an entry the server posts from a recurring rule has nobody behind it, so it
+  writes none either. A viewer cannot write at all.
+- The note keeps its own copy of what the entry said, the way the audit rows do: editing that entry
+  afterwards, or deleting it, does not rewrite what the owner was told.
+- Nothing is pushed. The app asks for the list while it is open and shows the unopened count; a
+  closed phone receives nothing.
+
+Upgrade with a backup first. Migration 010 only adds one table and its index; every entry, user and
+audit row is kept.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
 ## Test, then switch
 
 1. Verify `/readyz` locally, create the owner, then verify the app can sign in on HTTPS. A new installation starts with no accounts, no sources and no transactions, so the first thing to do after creating the owner is add one account and one money-in source from the app's Settings. To try writes, use a separate disposable Compose project with a different name and host port, or only enter real data after the decision to switch.

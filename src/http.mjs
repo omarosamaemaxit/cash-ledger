@@ -189,6 +189,12 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies, web 
       const categoryRoute = /^\/v1\/categories\/(in|out)\/([^/]+)$/.exec(path ?? '');
       if (method === 'DELETE' && categoryRoute) return send(res, 200, await ledger.deleteCategory(token, categoryRoute[1], decode(categoryRoute[2])));
       if (method === 'GET' && path === '/v1/transactions') return send(res, 200, await ledger.transactions(token,{includeVoided:new URLSearchParams(req.url?.split('?')[1]??'').get('include_voided')==='1'}));
+      // What other people recorded, for the owner: the list, and opening it.
+      if (method === 'GET' && path === '/v1/notifications') return send(res, 200, await ledger.notifications(token));
+      if (method === 'POST' && path === '/v1/notifications/read') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.readNotifications(token, await readJSON(req, 4096)));
+      }
       // Recurring rules: read for anyone signed in, changed by the owner only.
       if (method === 'GET' && path === '/v1/recurring') return send(res, 200, await ledger.rules(token));
       if (method === 'POST' && path === '/v1/recurring') {

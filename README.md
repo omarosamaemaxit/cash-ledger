@@ -52,6 +52,29 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### What other people record, told to the owner (mobile 2.7.0)
+
+Anyone who is not the owner records an entry and it reaches him: a button in the app's header,
+**الإشعارات**, carrying the number he has not opened yet.
+
+- **The entry itself is unchanged.** A member's entry is saved the moment they save it, exactly as
+  before: nothing waits for approval, and the balances count it straight away.
+- **What he is told.** Who recorded it, whether it was recorded or changed, money in or out, the
+  amount, the account, and the note if there is one.
+- **What is not news.** His own entries write nothing, a save that changed nothing writes nothing,
+  and the entries the server posts from a recurring rule are nobody's work in particular.
+- **The list.** The button opens the newest 100 notes. Opening it clears the count; the rows that
+  were new keep saying so until the next check.
+- **While the app is open.** An entry that lands while he has the app in front of him also appears
+  as a banner on whatever screen he is on, and tapping the banner opens the list.
+- **Not a push notification.** The app asks the server once a minute while it is open. Nothing
+  arrives while the app is closed, and nothing goes through Google, Firebase or Expo.
+- **The notes outlive the entry.** An entry edited or deleted afterwards does not rewrite what he
+  was told about it.
+
+This release needs the server from the same commit: migration 010 adds the notes table. Against an
+older API the notifications screen says the server needs updating, and everything else works.
+
 ### A PDF document on an entry, read inside the app (mobile 2.4.0)
 
 A document is not always a photo. An entry can now carry a PDF beside its photos: the supplier's

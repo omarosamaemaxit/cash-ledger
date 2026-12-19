@@ -52,6 +52,10 @@ function build(c, rtl, dense = false) {
     columns:{ flexDirection:row, gap:16, alignItems:'flex-start' }, column:{ flex:1, gap:14, minWidth:0 },
     button:{ minHeight:dense?42:46, borderRadius:12, backgroundColor:c.mint, paddingHorizontal:14, paddingVertical:dense?8:10, justifyContent:'center', alignItems:'center' }, secondary:{ backgroundColor:c.panel, borderWidth:1, borderColor:c.line }, danger:{backgroundColor:c.redBg,borderColor:c.redLine,borderWidth:1}, buttonText:{fontWeight:'800',fontSize:14,lineHeight:21,color:c.dark,textAlign:'center'}, inverse:{color:c.mint}, dangerText:{color:c.red}, disabled:{opacity:0.55}, pressed:{opacity:0.77}, compact:{minHeight:40,paddingHorizontal:10},
     tabs:{flexDirection:row,gap:3,borderTopWidth:1,borderColor:c.line,padding:8,backgroundColor:c.panel, justifyContent:'center'},
+    bell:{minHeight:34,paddingHorizontal:10,borderRadius:10,borderWidth:1,borderColor:'rgba(255,255,255,0.35)',backgroundColor:'rgba(255,255,255,0.12)',alignItems:'center',justifyContent:'center'},
+    bellOn:{backgroundColor:c.mint,borderColor:c.mint},
+    bellText:{color:'#FFFFFF',fontSize:12,fontWeight:'800',textAlign:'center'},
+    bellTextOn:{color:c.dark},
     // On a wide screen the bar is the bottom of the column, not a slab under it: it keeps the page's
     // surface, lines up with the cards above it, and stops reading as a band running off the edge.
     tabsWide:{backgroundColor:c.surface, paddingHorizontal:26, paddingBottom:12, paddingTop:10},
