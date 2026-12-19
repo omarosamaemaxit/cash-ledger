@@ -53,14 +53,21 @@ export async function emptyServer(api) {
   try { return (await api.bootstrapStatus())?.needsOwner === true; }
   catch { return false; }
 }
-export function apiFor(cfg, fetcher = fetch) {  async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {
+// `web` means the browser build. There the session lives in an HttpOnly cookie the page cannot
+// read, so no Authorization header is sent: the browser attaches the cookie itself. The two
+// headers tell the server which build is calling, and let it refuse a write that did not come
+// from this app's own code.
+export function apiFor(cfg, fetcher = fetch, { web = false } = {}) {
+  const buildHeaders = web ? { 'x-cash-ledger-web': '1', 'x-cash-ledger-client': 'web' } : {};
+  async function request(path, { method = 'GET', token, body, timeout = 18_000 } = {}) {
     if (!cfg.allowed && (token || path === '/v1/auth/login' || (path === '/v1/auth/bootstrap' && method !== 'GET'))) throw new APIError('INSECURE');
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
     let res;
     try {
       res = await fetcher(cfg.url + path, { method, signal: ctl.signal, redirect: 'error',
-        headers: { accept: 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+        ...(web ? { credentials: 'include' } : {}),
+        headers: { accept: 'application/json', ...(token && !web ? { authorization: 'Bearer ' + token } : {}), ...buildHeaders, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       if (res.url && !res.url.startsWith(cfg.url + '/')) throw new APIError('ADDRESS');

@@ -26,6 +26,7 @@ export function trustedPeers(raw = '') {
   if (ips.some(ip => !ip)) throw Error('Set TRUSTED_PROXY_IPS to exact IP addresses, not hostnames, ranges or wildcards');
   return new Set(ips);
 }
+export const peerAddress = req => normalize(req.socket.remoteAddress);
 export function clientSource(req, proxies) {
   const peer = normalize(req.socket.remoteAddress);
   // Trust exactly one proxy-written header, only from a specifically configured peer.

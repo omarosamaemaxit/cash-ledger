@@ -1,6 +1,6 @@
 import test,{before,after} from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp,rm,readFile,readdir } from 'node:fs/promises';
+import { mkdtemp,rm,readFile,readdir,writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
@@ -11,6 +11,7 @@ import { PgLedger } from '../ledger.mjs';
 import { postDue } from '../recurring.mjs';
 import { DiskReceipts } from '../../src/state.mjs';
 import { httpServer } from '../../src/http.mjs';
+import { loadWebApp } from '../../src/webapp.mjs';
 import { trustedPeers } from '../../src/login-guard.mjs';
 import { allowedPassword } from '../password.mjs';
 
@@ -81,8 +82,39 @@ test('strong passphrases, fresh console bootstrap guard, scrypt storage, case-in
   assert.match(stored,/^scrypt-v1\$[0-9a-f]{64}\$[0-9a-f]{64}$/);assert.ok(!stored.includes(FIRST));
   const first=await ledger.login('OMAR',FIRST), second=await ledger.login(' oMaR ',FIRST);
   ownerToken=second.token;
+  // Two sign-ins hold two sessions now, so the phone and a browser are signed in at once. Each
+  // ends on its own, and neither ends the other.
+  assert.equal((await ledger.session(first.token)).username,'omar');
+  assert.equal((await ledger.session(ownerToken)).username,'omar');
+  await ledger.logout(first.token);
   await assert.rejects(ledger.session(first.token),{code:'AUTH_REQUIRED'});
   assert.equal((await ledger.session(ownerToken)).username,'omar');
+});
+
+test('a session that exists before the web release survives it and keeps working',async()=>{
+  const sql=await readFile(new URL('../migrations/009_web_sessions.sql',import.meta.url),'utf8');
+  const client=await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query('CREATE SCHEMA session_upgrade');
+    await client.query('SET LOCAL search_path TO session_upgrade');
+    // The shape the table had until now: one row per person, keyed by the person.
+    await client.query('CREATE TABLE users(id text PRIMARY KEY)');
+    await client.query("INSERT INTO users VALUES('omar')");
+    await client.query("CREATE TABLE sessions(user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,token_hash text NOT NULL,expires_at timestamptz NOT NULL)");
+    await client.query("INSERT INTO sessions VALUES('omar',$1,now()+interval '1 hour')",['c'.repeat(64)]);
+    await client.query(sql);
+    const rows=(await client.query('SELECT id,user_id,token_hash FROM sessions')).rows;
+    assert.equal(rows.length,1);
+    assert.equal(rows[0].user_id,'omar');
+    assert.match(rows[0].id,/^s-[a-f0-9]{24}$/);
+    // The secret the phone holds is untouched, which is why it stays signed in.
+    assert.equal(rows[0].token_hash,'c'.repeat(64));
+    // The same person may now hold a second session beside it.
+    await client.query("INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES('s-000000000001','omar',$1,now()+interval '1 hour')",['d'.repeat(64)]);
+    assert.equal((await client.query('SELECT count(*) FROM sessions')).rows[0].count,'2');
+    await client.query('ROLLBACK');
+  } finally { client.release(); }
 });
 
 test('owner can create; case-insensitive duplicates and all member account-management actions fail',async()=>{
@@ -490,4 +522,69 @@ test('HTTP route compatibility, no old auth endpoints; trusted proxy per-client 
   assert.equal((await fetchAPI('/v1/admin/users',{token})).status,200);
   await fetchAPI('/v1/auth/logout',{token,body:{}});
   assert.equal((await fetchAPI('/v1/auth/session',{token})).status,401);
+});
+
+test('the browser build is served beside the API, and a browser signs in with a cookie',async t=>{
+  const folder=await mkdtemp(join(tmpdir(),'cash-ledger-web-'));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  await writeFile(join(folder,'index.html'),'<!doctype html><html lang="ar"><body><div id="root"></div></body></html>');
+  await writeFile(join(folder,'bundle.js'),'console.log("ledger");');
+  const web=loadWebApp(folder);
+  assert.ok(web,'the build is loaded from its two files');
+  const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'),web);
+  const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
+  t.after(()=>new Promise(r=>service.close(r)));
+  const base='http://127.0.0.1:'+service.address().port;
+
+  // The page, its bundle, and the root that sends a browser to the app.
+  const page=await fetch(base+'/app');
+  assert.equal(page.status,200);
+  assert.match(page.headers.get('content-type'),/text\/html/);
+  assert.match(page.headers.get('content-security-policy'),/default-src 'none'/);
+  assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+  const bundle=await fetch(base+'/app/bundle.js');
+  assert.equal(bundle.status,200);
+  assert.equal(bundle.headers.get('content-type'),'text/javascript; charset=utf-8');
+  assert.equal((await fetch(base+'/app/bundle.js',{headers:{'if-none-match':bundle.headers.get('etag')}})).status,304);
+  assert.equal((await fetch(base+'/',{redirect:'manual'})).status,302);
+  // The policy page and the API keep the routes they had.
+  const privacy=await fetch(base+'/privacy');
+  assert.equal(privacy.status,200);
+  assert.match(privacy.headers.get('content-type'),/text\/html/);
+  assert.equal((await fetch(base+'/v1/accounts')).status,401);
+  assert.equal((await fetch(base+'/nope')).status,404);
+
+  // Signing in from a browser: the token stays out of the reply and arrives as an HttpOnly cookie.
+  const login=await fetch(base+'/v1/auth/login',{method:'POST',headers:{'content-type':'application/json','x-cash-ledger-client':'web'},body:JSON.stringify({username:'worker',password:'Third fixture walnut harbour'})});
+  assert.equal(login.status,200);
+  const signedIn=await login.json();
+  assert.equal(signedIn.token,undefined);
+  assert.equal(signedIn.username,'worker');
+  const setCookie=login.headers.get('set-cookie')||'';
+  assert.match(setCookie,/^cl_web=/);
+  assert.match(setCookie,/HttpOnly/);
+  assert.match(setCookie,/SameSite=Lax/);
+  assert.match(setCookie,/Max-Age=28800/);
+  // Loopback is plain http, so the cookie must not be marked Secure or the browser would drop it.
+  assert.doesNotMatch(setCookie,/Secure/);
+  const cookie=setCookie.split(';')[0];
+
+  // Reading with the cookie works, and a write needs the header the app's own code adds: a
+  // cross-site form can carry the cookie but cannot set a header.
+  assert.equal((await fetch(base+'/v1/accounts',{headers:{cookie}})).status,200);
+  const account=(await ledger.accounts(ownerToken)).accounts[0].name;
+  const entry={id:randomUUID(),cents:1500,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'من المتصفح',images:[]};
+  assert.equal((await fetch(base+'/v1/transactions',{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(entry)})).status,401);
+  assert.equal((await fetch(base+'/v1/transactions',{method:'POST',headers:{cookie,'content-type':'application/json','x-cash-ledger-web':'1'},body:JSON.stringify(entry)})).status,201);
+  // A cookie that arrives on a request from another origin is not a session.
+  assert.equal((await fetch(base+'/v1/accounts',{headers:{cookie,origin:'https://elsewhere.example'}})).status,401);
+  // The browser's session and the phone's token are both valid at the same time.
+  assert.equal((await fetch(base+'/v1/accounts',{headers:{authorization:'Bearer '+ownerToken}})).status,200);
+
+  // Signing out ends the browser's session and clears the cookie; the phone stays signed in.
+  const out=await fetch(base+'/v1/auth/logout',{method:'POST',headers:{cookie,'x-cash-ledger-web':'1','x-cash-ledger-client':'web'}});
+  assert.equal(out.status,200);
+  assert.match(out.headers.get('set-cookie')||'',/Max-Age=0/);
+  assert.equal((await fetch(base+'/v1/accounts',{headers:{cookie}})).status,401);
+  assert.equal((await fetch(base+'/v1/accounts',{headers:{authorization:'Bearer '+ownerToken}})).status,200);
 });

@@ -6,7 +6,7 @@ import * as Store from 'expo-secure-store';
 import { randomUUID } from 'expo-crypto';
 import { APIError, apiFor, cairoDate, emptyServer, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
 import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
-import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
+import { clearScope, dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
 import { pickDocument } from './document';
 import { KeyboardForm } from './keyboard';
@@ -25,11 +25,18 @@ import { saveWorkbook } from './save-file.js';
 import { Button, Field, Heading, Notice, Palette, Picks, Spinner, T } from './ui';
 
 const key = 'cashLedger.biometricSession.v3', marker = 'cashLedger.biometricMarker.v3';
-const webDemo = Platform.OS === 'web' && process.env.EXPO_PUBLIC_WEB_DEMO === 'true';
 const native = Platform.OS !== 'web';
+// In a browser the session is a cookie the page cannot read, so this stands in for the token the
+// phone holds. It is never sent as one.
+const webSession = 'web';
 // No base URL is compiled in. cfg and api are built from the address the person entered and accepted.
 let cfg = null, api = null;
-function useServer(parsed) { cfg = parsed; api = apiFor(parsed); return parsed; }
+function useServer(parsed) { cfg = parsed; api = apiFor(parsed, fetch, { web: !native }); return parsed; }
+// In a browser there is nothing to ask for: the app was served by the server it belongs to, so the
+// origin of the page is the API. Set before the first render, so the address screen never flashes.
+if (!native && typeof location !== 'undefined' && location.origin) {
+  try { cfg = parseAddress(location.origin); api = apiFor(cfg, fetch, { web: true }); } catch {}
+}
 const canUnlock = () => {try{return native && Store.canUseBiometricAuthentication();}catch{return false;}};
 const secureOptions = t => ({ requireAuthentication:true, authenticationPrompt:t('login.biometricEnable') });
 async function removeToken() {
@@ -53,6 +60,10 @@ async function reachable() {
   } catch { return false; }
   finally { clearTimeout(timer); }
 }
+// A picture is fetched with the bearer token on the phone. In a browser the cookie travels with the
+// request by itself, and sending a header there would be asking the server to trust a token the
+// page must not hold.
+const imageHeaders = t => (native && t ? { Authorization: 'Bearer ' + t } : undefined);
 function stamp(iso, lang) {
   try { return new Intl.DateTimeFormat(lang === 'ar' ? 'ar-EG' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(iso)); }
   catch { return iso; }
@@ -109,10 +120,12 @@ function LedgerApp() {
   useEffect(()=>{
     live.current=true;
     void (async()=>{
-      const stored=await readServer();
-      if(stored){
-        try{const parsed=useServer(parseAddress(stored));setServer(parsed.url);}
-        catch{await clearServer();}
+      if(native){
+        const stored=await readServer();
+        if(stored){
+          try{const parsed=useServer(parseAddress(stored));setServer(parsed.url);}
+          catch{await clearServer();}
+        }
       }
       if(native&&cfg?.allowed){
         try{setSavedUnlock(canUnlock()&&(await Store.getItemAsync(marker))===cfg.url);}catch{}
@@ -138,17 +151,21 @@ function LedgerApp() {
   }
   async function signedIn(info,save) {
     setHint('');setSavedUnlock(false);
+    // The browser is already signed in: the server set its cookie with the reply.
+    if(!native){epoch.current++;setWho(info);setToken(webSession);setPage('home');return;}
     try {await removeToken();if(save&&canUnlock()){await storeToken(info.token,info,t);setSavedUnlock(true);}}
     catch {setHint('login.biometricSaveFailed');}
     epoch.current++;setWho(info);setToken(info.token);setPage('home');
   }
   async function leave() {
-    const old=token;
+    const old=token, left=who;
     try { await removeToken(); }
     catch { setNotice('notice.logoutFailed'); return; }
     epoch.current++;setToken(null);setWho(null);setData(null);setBusy(false);setPage('home');
     setNotice('');setHint('');setSavedUnlock(false);setQueueNow([]);setLastSync('');setEditing(null);setEditingSaved(null);setFlash('');
     await api.logout(old).catch(()=>{});
+    // Signing out of a browser also takes the copy of the ledger it kept for offline reading.
+    if(!native) await clearScope(cfg.url, left?.username).catch(()=>{});
   }
   // Ask an accepted address whether it has an owner yet. Runs on the saved address at start too,
   // so a fresh install that already knows its server still lands on the right screen.
@@ -157,6 +174,14 @@ function LedgerApp() {
     let alive=true;
     setNeedsOwner(null);
     void emptyServer(api).then(empty=>{if(alive)setNeedsOwner(empty);});
+    return()=>{alive=false;};
+  },[server,token]);
+  // A browser keeps its session in a cookie, so a reload lands back in the ledger instead of asking
+  // for the password again. The page can ask whether it is signed in; it cannot read the cookie.
+  useEffect(()=>{
+    if(native||!cfg||token)return;
+    let alive=true;
+    void api.session().then(u=>{if(alive){epoch.current++;setWho(u);setToken(webSession);setPage('home');setHint('');}}).catch(()=>{});
     return()=>{alive=false;};
   },[server,token]);
   async function acceptServer(parsed) {
@@ -274,13 +299,16 @@ function LedgerApp() {
   // The screen is opened once the ledger is in hand, so it has accounts to pick from.
   const [wantAdd,setWantAdd]=useState(false);
   useEffect(()=>{
+    // The widget's deep link is an Android surface; a browser has no such link to follow.
+    if(!native)return undefined;
     const open=url=>{ if(String(url||'').toLowerCase().startsWith('cashledger://')) setWantAdd(true); };
     const sub=Linking.addEventListener('url',e=>open(e.url));
     void Linking.getInitialURL().then(open).catch(()=>{});
     return()=>sub.remove();
   },[]);
   useEffect(()=>{ if(wantAdd&&token&&data){setWantAdd(false);go('add');} },[wantAdd,token,data]);
-  useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
+  // The phone's hardware back button has no browser equivalent; the browser's own back is the page's.
+  useEffect(()=>{ if(!native)return undefined; const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const go = (next, options={}) => {
     setDirection(options.back ? 'back' : 'forward');
     if(next==='account'||next==='statement') setAccount(options.account ?? null);
@@ -339,8 +367,8 @@ function LedgerApp() {
   if(boot) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
   if(!cfg) return <AddressScreen onReady={acceptServer}/>;
   if(!token&&needsOwner===null) return <View style={s.frame}><ScrollView contentContainerStyle={s.scroll}><Brand/><Spinner color="#FFFFFF"/></ScrollView></View>;
-  if(!token&&needsOwner) return <FirstOwner onCreated={info=>{setNeedsOwner(false);void signedIn(info,false);}} onChangeServer={changeServer}/>;
-  if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={changeServer}/>;
+  if(!token&&needsOwner) return <FirstOwner onCreated={info=>{setNeedsOwner(false);void signedIn(info,false);}} onChangeServer={native?changeServer:undefined}/>;
+  if(!token) return <Login hint={hint} onLogin={signedIn} onUnlock={savedUnlock?restore:undefined} onChangeServer={native?changeServer:undefined}/>;
 
   const tabs = [
     { id:'home', label:t('tab.home') },
@@ -366,7 +394,7 @@ function LedgerApp() {
       {page==='pending'&&editing
         ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} outSources={view?view.outSources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
         : <>
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={()=>exportLedger({})} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={changeServer} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={()=>exportLedger({})} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={native?changeServer:undefined} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
         const accounts=prev.accounts.filter(a=>a.name!==name);
         const total=accounts.length>0&&accounts.every(a=>a.balance!==null)?accounts.reduce((n,a)=>n+a.balance,0):null;
         return {...prev,accounts,total,rows:prev.rows.filter(r=>r.account!==name)};
@@ -504,7 +532,8 @@ function FirstOwner({onCreated,onChangeServer}) {
 function Login({hint,onLogin,onUnlock,onChangeServer}) {
   const {s,t,msg}=useTheme();
   const [username,setUsername]=useState(''), [password,setPassword]=useState(''), [error,setError]=useState(hint), [working,setWorking]=useState(false), [quick,setQuick]=useState(false);
-  const supported=native||webDemo, biometric=canUnlock();
+  // Both builds sign in with a username and a password; only the phone adds biometrics.
+  const supported=true, biometric=canUnlock();
   useEffect(()=>{if(hint)setError(hint)},[hint]);
   async function submit(unlock) {
     if(working)return;
@@ -693,7 +722,7 @@ function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEdi
     </View></View></Modal>
     <Modal transparent animationType="fade" visible={Boolean(image)} onRequestClose={()=>setImage(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.receiptTitle')}</Heading>
-      {image&&<>{imageError ? <Notice text={t('tx.receiptFailed')}/> : <Image accessibilityLabel={t('tx.receiptImage')} style={s.receipt} resizeMode="contain" onError={()=>setImageError(true)} source={{uri:api.receiptURL(image.id,ix),headers:{Authorization:'Bearer '+token},cache:'reload'}}/>}
+      {image&&<>{imageError ? <Notice text={t('tx.receiptFailed')}/> : <Image accessibilityLabel={t('tx.receiptImage')} style={s.receipt} resizeMode="contain" onError={()=>setImageError(true)} source={{uri:api.receiptURL(image.id,ix),headers:imageHeaders(token),cache:'reload'}}/>}
         <Picks title={t('tx.receiptsLabel')} value={ix} options={Array.from({length:image.receipts},(_,i)=>({id:i,name:String(i+1)}))} onSelect={i=>{setImageError(false);setIx(i);}}/>
       </>}
       <Button title={t('common.close')} variant="secondary" onPress={()=>setImage(null)}/>
@@ -1024,7 +1053,7 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
       <T style={s.muted}>{t('edit.receiptsHint')}</T>
       {kept.length>0&&<><T style={s.small}>{t('edit.receiptsKept')}</T>
         <View style={[s.horizontal,s.wrap]}>{kept.map(index=><View key={'kept'+index} style={s.field}>
-          <Image accessibilityLabel={t('add.receiptAlt',{n:index+1})} source={{uri:api.receiptURL(row.id,index),headers:{Authorization:'Bearer '+token}}} style={s.preview}/>
+          <Image accessibilityLabel={t('add.receiptAlt',{n:index+1})} source={{uri:api.receiptURL(row.id,index),headers:imageHeaders(token)}} style={s.preview}/>
           <Button title={t('edit.removeReceipt')} variant="secondary" disabled={blocked} onPress={()=>dropKept(index)}/>
         </View>)}</View>
       </>}
@@ -1067,7 +1096,7 @@ function DocumentViewer({row,api,token,onBack}) {
       <T style={s.small}>{t('doc.page',{n:count(page),total:count(doc.pages||0)})}</T>
       {failed?<Notice text={t('doc.pageFailed')}/>:
         <Image accessibilityLabel={doc.name||t('doc.attached')} style={s.receipt} resizeMode="contain" onError={()=>setFailed(true)}
-          source={{uri:api.documentPageURL(row.id,page),headers:{Authorization:'Bearer '+token},cache:'reload'}}/>}
+          source={{uri:api.documentPageURL(row.id,page),headers:imageHeaders(token),cache:'reload'}}/>}
       <View style={[s.horizontal,s.wrap]}>
         <Button title={t('doc.previous')} variant="secondary" disabled={page<=1} onPress={()=>change(page-1)}/>
         <Button title={t('doc.next')} variant="secondary" disabled={page>=pages} onPress={()=>change(page+1)}/>
@@ -1115,9 +1144,11 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
     <T style={s.muted}>{server}</T>
     <View style={s.horizontal}><Button style={s.fill} variant="danger" title={t('settings.serverConfirm')} onPress={()=>{setConfirmServer(false);onChangeServer();}}/><Button style={s.fill} variant="secondary" title={t('common.back')} onPress={()=>setConfirmServer(false)}/></View>
   </View></View></Modal>;
+  // The browser build is served by the server it uses, so there is no address to change there.
+  const addressCard = onChangeServer ? serverCard : null;
   if (wide) return <><View style={s.columns}>
     <View style={s.column}>{accountCard}{appearanceCard}{exportCard}</View>
-    <View style={s.column}>{serverCard}{usersBlock}</View>
+    <View style={s.column}>{addressCard}{usersBlock}</View>
   </View>{manageBlock}{confirm}</>;
-  return <>{accountCard}{appearanceCard}{exportCard}{serverCard}{manageBlock}{usersBlock}{confirm}</>;
+  return <>{accountCard}{appearanceCard}{exportCard}{addressCard}{manageBlock}{usersBlock}{confirm}</>;
 }

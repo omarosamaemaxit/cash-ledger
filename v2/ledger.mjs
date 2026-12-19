@@ -21,10 +21,14 @@ function tokenParts(v) {
   const [u,s,extra]=v.split('.');return extra===undefined&&/^[a-z0-9]{1,24}$/.test(u||'')&&HEX.test(s||'')?[u,s]:[];
 }
 const windowMs=900_000, sessionMs=28_800_000;
+// One row per sign-in, so the phone and a browser hold their own session at the same time. The
+// token keeps its shape (`user.secret`) and is matched against every live row that person has.
 const tokenFor = async (db,user,now) => {
   const secret=randomBytes(32).toString('hex'), until=new Date(now+sessionMs);
-  await db.query(`INSERT INTO sessions(user_id,token_hash,expires_at) VALUES($1,$2,$3)
-    ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,expires_at=excluded.expires_at`,[user.id,digest(secret),until]);
+  // Expired rows are worthless; clearing them here keeps the table from growing without a sweep.
+  await db.query('DELETE FROM sessions WHERE expires_at<=$1',[new Date(now)]);
+  await db.query('INSERT INTO sessions(id,user_id,token_hash,expires_at) VALUES($1,$2,$3,$4)',
+    ['s-'+randomBytes(12).toString('hex'),user.id,digest(secret),until]);
   return {ok:true,token:`${user.id}.${secret}`,name:user.display_name,username:user.username,role:user.role,expiresAt:until.toISOString()};
 };
 
@@ -176,9 +180,10 @@ export class PgLedger {
   async #auth(db,v) {
     const [id,secret]=tokenParts(v);
     if(!id)throw fail(401,'AUTH_REQUIRED');
-    const u=(await db.query(`SELECT u.id,u.display_name,u.username,u.role,s.expires_at,s.token_hash FROM users u
-      JOIN sessions s ON s.user_id=u.id WHERE u.active AND u.password_hash IS NOT NULL AND u.id=$1 AND s.expires_at>$2`,[id,new Date(this.clock())])).rows[0];
-    if(!u||!same(digest(secret),u.token_hash))throw fail(401,'AUTH_REQUIRED');
+    const rows=(await db.query(`SELECT u.id,u.display_name,u.username,u.role,s.expires_at,s.token_hash FROM users u
+      JOIN sessions s ON s.user_id=u.id WHERE u.active AND u.password_hash IS NOT NULL AND u.id=$1 AND s.expires_at>$2`,[id,new Date(this.clock())])).rows;
+    const hash=digest(secret), u=rows.find(r=>same(hash,r.token_hash));
+    if(!u)throw fail(401,'AUTH_REQUIRED');
     return u;
   }
   async session(v) {const u=await this.#auth(this.pool,v);return {name:u.display_name,username:u.username,role:u.role,expiresAt:u.expires_at.toISOString()};}

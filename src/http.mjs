@@ -1,8 +1,9 @@
 import { createServer } from 'node:http';
 import { createServer as createTLS } from 'node:https';
 import { ApiError } from './state.mjs';
-import { LoginGuard } from './login-guard.mjs';
+import { LoginGuard, peerAddress } from './login-guard.mjs';
 import { privacyHtml } from './privacy.mjs';
+import { serveWebApp } from './webapp.mjs';
 
 const MEG = 1024 * 1024;
 function send(res, status, data) {
@@ -25,6 +26,39 @@ function sendHTML(res, html, head) {
   res.end(head ? undefined : body);
 }
 function bearer(req) { return /^Bearer (\S+)$/i.exec(req.headers.authorization ?? '')?.[1]; }
+
+// The web app signs in with a cookie, not a header, so the page's own scripts can never read the
+// session: an injected script has nothing to steal. SameSite=Lax keeps the cookie off cross-site
+// subrequests and off cross-site form posts; a write from this app also has to carry a header a
+// cross-site page cannot set, and a request whose Origin names another host is refused outright.
+const WEB_COOKIE = 'cl_web', WEB_SESSION_SECONDS = 28_800;
+function cookies(req) {
+  const raw = req.headers.cookie;
+  const map = new Map();
+  if (typeof raw !== 'string') return map;
+  for (const part of raw.split(';')) {
+    const at = part.indexOf('=');
+    if (at < 0) continue;
+    const name = part.slice(0, at).trim();
+    if (name && !map.has(name)) map.set(name, part.slice(at + 1).trim());
+  }
+  return map;
+}
+const safeDecode = value => { try { return decodeURIComponent(value); } catch { return ''; } };
+// The cookie is only marked Secure when the request really arrived over TLS, directly or through
+// the reverse proxy this host named. Marking it on a plain-http LAN address would make the browser
+// drop it, and the person would sign in over and over.
+function isSecure(req, proxies) {
+  if (req.socket.encrypted) return true;
+  if (!proxies || !proxies.has(peerAddress(req))) return false;
+  return /^https$/i.test(String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim());
+}
+function setWebCookie(res, token, secure) {
+  res.setHeader('set-cookie', `${WEB_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEB_SESSION_SECONDS}${secure ? '; Secure' : ''}`);
+}
+function clearWebCookie(res, secure) {
+  res.setHeader('set-cookie', `${WEB_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secure ? '; Secure' : ''}`);
+}
 // Names in the path are percent-encoded by the app, and accounts are named in Arabic.
 const decode = value => { try { return decodeURIComponent(value); } catch { return value; } };
 async function readJSON(req, max) {
@@ -44,7 +78,7 @@ async function readJSON(req, max) {
   } catch { throw new ApiError(400, 'INVALID_JSON'); }
 }
 
-export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
+export function httpServer(ledger, log = console, tls, demoOrigin, proxies, web = null) {
   const loginGuard = new LoginGuard({ logger: log, proxies });
   // The policy page is built once per server from PRIVACY_CONTACT, which each host sets itself.
   const privacyPage = privacyHtml(process.env.PRIVACY_CONTACT);
@@ -59,8 +93,36 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       if (req.method === 'OPTIONS') { res.writeHead(204); return res.end(); }
     }
     const path = req.url?.split('?')[0];
-    const method = req.method, token = bearer(req);
+    const method = req.method, headerToken = bearer(req);
+    // A cookie authenticates only a request the browser made from this same origin, and a write
+    // must also carry the header the app's own code adds: a cross-site form can send the cookie,
+    // but it cannot set a header, and a cross-site fetch that tries meets a preflight this server
+    // never answers.
+    const cookieToken = (() => {
+      const raw = cookies(req).get(WEB_COOKIE);
+      const value = raw ? safeDecode(raw) : '';
+      if (!value) return null;
+      const site = req.headers['sec-fetch-site'];
+      if (site && site !== 'same-origin') return null;
+      const origin = req.headers.origin;
+      if (origin) { let host = ''; try { host = new URL(origin).host; } catch {} if (host !== req.headers.host) return null; }
+      if (method !== 'GET' && method !== 'HEAD' && req.headers['x-cash-ledger-web'] !== '1') return null;
+      return value;
+    })();
+    const token = headerToken || cookieToken;
+    // The browser build says who it is, so the server hands it a cookie and keeps the token out of
+    // the response body: the session then exists only in the browser's cookie jar.
+    const webClient = req.headers['x-cash-ledger-client'] === 'web';
+    const secure = isSecure(req, proxies);
     try {
+      if ((method === 'GET' || method === 'HEAD') && (path === '/app' || path?.startsWith('/app/'))) {
+        if (serveWebApp(web, req, res, path)) return;
+      }
+      // The ledger's own address opens the app; the API routes and /privacy stay where they are.
+      if (web && (method === 'GET' || method === 'HEAD') && path === '/') {
+        res.writeHead(302, { location: '/app', 'cache-control': 'no-store' });
+        return res.end();
+      }
       if ((method === 'GET' || method === 'HEAD') && (path === '/privacy' || path === '/privacy/')) return sendHTML(res, privacyPage, method === 'HEAD');
       if (method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
       if (method === 'GET' && path === '/readyz' && ledger.ready) {
@@ -73,14 +135,18 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
         const source = loginGuard.before(req);
         try {
           const { username, name, password } = await readJSON(req, 4096);
-          return send(res, 201, await ledger.firstOwner({ username, name, password }));
+          const created = await ledger.firstOwner({ username, name, password });
+          if (webClient) { setWebCookie(res, created.token, secure); const { token: _t, ...rest } = created; return send(res, 201, rest); }
+          return send(res, 201, created);
         } catch (e) { loginGuard.failure(source, e); throw e; }
       }
       if (method === 'POST' && path === '/v1/auth/login') {
         const source = loginGuard.before(req);
         try {
           const { username, password } = await readJSON(req, 4096);
-          return send(res, 200, await ledger.login(username, password));
+          const signedIn = await ledger.login(username, password);
+          if (webClient) { setWebCookie(res, signedIn.token, secure); const { token: _t, ...rest } = signedIn; return send(res, 200, rest); }
+          return send(res, 200, signedIn);
         } catch (e) { loginGuard.failure(source, e); throw e; }
       }
       if (method === 'GET' && path === '/v1/admin/users') return send(res, 200, await ledger.users(token));
@@ -98,7 +164,11 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
       const removal = /^\/v1\/admin\/users\/([^/]+)$/.exec(path ?? '');
       if (removal && method === 'DELETE') return send(res, 200, await ledger.deleteUser(token, removal[1]));
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });
-      if (method === 'POST' && path === '/v1/auth/logout') return send(res, 200, await ledger.logout(token));
+      if (method === 'POST' && path === '/v1/auth/logout') {
+        const result = await ledger.logout(token);
+        if (webClient || cookieToken) clearWebCookie(res, secure);
+        return send(res, 200, result);
+      }
       if (method === 'GET' && path === '/v1/accounts') return send(res, 200, await ledger.accounts(token));
       if (method === 'POST' && path === '/v1/accounts') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');

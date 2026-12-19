@@ -17,7 +17,20 @@ An Arabic native mobile cash ledger with its own PostgreSQL database. This repos
 <!-- releases:end -->
 
 - [Set up the API, create users, back up, and restore](v2/README.md)
+- [The same ledger in a browser](v2/README.md#the-same-ledger-in-a-browser-250)
 - [Retire the old deployment later, after v2 is verified](v2/RETIRE-OLD.md)
+
+## Web app
+
+The server serves the same app as a web page, on its own port, at `/app` (`/` redirects there). It is the same screens and the same data as the phone: no second database, no separate login system.
+
+```sh
+cd app
+npm ci
+npm run build:web     # writes app/web/dist, which the API image carries
+```
+
+`app/web/entry.jsx` mounts the app's own components on react-native-web, and `app/web/shims/` stands in for the phone's native modules (file pickers, canvas resize, printing, the widget) with the browser's own equivalent. The built `app/web/dist` is committed, so the server image needs no bundler and the host needs no network to npm.
 
 ## Mobile app
 

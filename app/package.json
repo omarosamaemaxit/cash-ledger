@@ -1,6 +1,6 @@
 {
   "name": "cash-ledger-mobile",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "private": true,
   "main": "index.js",
   "scripts": {
@@ -8,7 +8,8 @@
     "android": "expo run:android",
     "bundle:android": "expo export --platform android",
     "web": "expo start --web",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "build:web": "node web/build.mjs"
   },
   "dependencies": {
     "expo": "~55.0.32",
@@ -29,5 +30,8 @@
     "react-native-android-widget": "0.26.1",
     "react-native-safe-area-context": "~5.6.2",
     "react-native-web": "~0.21.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

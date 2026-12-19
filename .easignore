@@ -26,3 +26,5 @@ node_modules/
 # Not part of the mobile build: the API server, its database setup and repo docs.
 /v2
 /src
+# The browser build is built by its own script and shipped with the server image, not the APK.
+app/web/dist/

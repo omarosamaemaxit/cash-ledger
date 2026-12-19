@@ -7,3 +7,5 @@
 !v2/*.mjs
 !v2/migrations/
 !v2/migrations/**
+!app/web/dist/
+!app/web/dist/**

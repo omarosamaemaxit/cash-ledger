@@ -79,7 +79,7 @@ The API applies migration 003 in a transaction on startup. Do not roll the image
 
 Sign in with the new username/password on the updated app. Only owners see **المستخدمون** in the app. Owners can create users (member or owner), deactivate other accounts, and reset other active accounts' passwords; deactivation and reset revoke their sessions. Owners cannot deactivate or reset themselves from this screen. To change your own password, or any account's, run `docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs set-password omar` from the server: it prompts twice with echo off, applies the same password rules, signs that account out everywhere and clears its login lockout. An inactive username remains reserved for audit. Account creation and password reset are trusted owner actions. Share any initial or replacement password by an approved secure channel, never in chat history or a URL. Owners can add a source from the server with `docker compose --env-file v2/.env -f v2/compose.yml exec api node v2/admin.mjs add-source omar 'اسم المصدر'` (use their own active owner username).
 
-Username rules: 3–32 ASCII characters; start with a letter; after that use letters, numbers, `.`, `_`, or `-`. Case is ignored. Password rules: 8–128 characters; a long passphrase is fine, spaces allowed, common and obviously weak choices refused, no required symbols or periodic rotation. PostgreSQL stores only a salted scrypt hash. The account password is never saved by the app. On supported devices, the user may choose biometric quick unlock; the short-lived bearer token is then stored behind the phone's biometric protection and the app verifies the session on unlock. No biometric data or local unlock secret is sent to the API. Sessions still expire after eight hours; a new login replaces the previous session.
+Username rules: 3–32 ASCII characters; start with a letter; after that use letters, numbers, `.`, `_`, or `-`. Case is ignored. Password rules: 8–128 characters; a long passphrase is fine, spaces allowed, common and obviously weak choices refused, no required symbols or periodic rotation. PostgreSQL stores only a salted scrypt hash. The account password is never saved by the app. On supported devices, the user may choose biometric quick unlock; the short-lived bearer token is then stored behind the phone's biometric protection and the app verifies the session on unlock. No biometric data or local unlock secret is sent to the API. Sessions still expire after eight hours; since 2.5.0 each sign-in holds its own session, so the phone and a browser are signed in at the same time and signing out of one leaves the other alone.
 
 ## Accounts, both entry lists and real deletes (mobile 1.6.0)
 
@@ -249,3 +249,37 @@ See [retirement checklist](RETIRE-OLD.md). It is intentionally not part of setup
 ## Test locally
 
 From the root, `cd app && npm test && npx expo export --platform android` runs client tests and bundles Android. With Postgres 17, make an empty **dedicated** database, set the standard `PG*` connection variables, then `cd v2 && npm ci && LEDGER_V2_TEST_DB=yes npm test`. That suite upgrades a database that already holds an old deployment's rows. The from-scratch path has its own file and its own untouched database: `LEDGER_V2_FRESH_DB=yes node --test test/fresh.test.mjs`, which skips itself when the variable is not set. The integration tests deliberately refuse a database that already contains the ledger schema. The Compose image builds, reverse proxy, phone activation and backup schedule on the target host still require owner verification.
+
+## The same ledger in a browser (2.5.0)
+
+The app also opens as a web page from this same server, on the same port:
+
+```
+https://<your-host>/app
+```
+
+`/` redirects there. It is the same screens against the same API and the same database: the balances, the accounts, the entries and their filters, the statement, the chart, the recurring rules, users, settings, editing a recorded entry, its photos and its PDF. Nothing is a second copy of the ledger.
+
+What is different in a browser, and why:
+
+- **Signing in.** A browser has no keychain and no fingerprint, so the password is the sign-in. The session is an `HttpOnly` cookie the page's own scripts cannot read: an injected script has nothing to steal. A write from the page also has to carry a header a cross-site page cannot set, and a request whose `Origin` names another host is refused. Signing out ends that browser's session and clears the copy of the ledger the page kept for offline reading.
+- **The phone stays signed in.** Each sign-in now holds its own session (migration 009). Before this release a new sign-in ended the previous one; signing in on the web no longer signs the phone out, and signing out of one leaves the other alone.
+- **No fingerprint unlock, no home-screen widget.** Neither has a browser equivalent.
+- **Photos and PDFs.** Both come from the browser's file chooser and are resized in the page before upload, so a receipt leaves the browser at the size it would leave the phone. The 10 MB PDF ceiling and the four-photo limit are still the server's.
+- **Statement and Excel.** The statement opens the browser's print dialog, where "save as PDF" is; the workbook downloads as a file.
+- **Offline.** The page keeps a copy of the ledger in its own storage for reading, and queues an entry recorded with no network, the way the phone does. That copy is removed when the person signs out.
+
+What it adds to the image: `app/web/dist` (the built page, committed with the release) is copied to `/app/web/dist` and served from memory. No bundler runs on the host, and nothing else in the image changes. The API's own routes, `/privacy`, `/healthz` and `/readyz` keep exactly the paths they had, and the phone's bearer-token API is unchanged, so an app from 2.4.0 keeps working against this server.
+
+Upgrade an existing deployment with a backup first. Migration 009 only changes the sessions table and keeps every session that exists, so the phone that is signed in stays signed in.
+
+```sh
+docker compose --env-file v2/.env -f v2/compose.yml exec backup /ops/backup.sh once
+git pull --ff-only
+docker compose --env-file v2/.env -f v2/compose.yml up -d --build --no-deps api backup
+curl -fsS http://127.0.0.1:6100/readyz
+```
+
+The `--build` is what carries the web build into the image. Set `V2_TRUSTED_PROXY_IPS` to the reverse proxy's own address: with it set, the session cookie is marked `Secure` when the proxy reports https, and the login rate limit sees real client addresses instead of one.
+
+Rebuilding the page after changing the app: `cd app && npm ci && npm run build:web` writes `app/web/dist`, which is committed with the release.
