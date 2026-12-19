@@ -107,6 +107,11 @@ export function apiFor(cfg, fetcher = fetch) {  async function request(path, { m
     setRule: (token, id, active) => request('/v1/recurring/' + encodeURIComponent(id), { method: 'PATCH', token, body: { active } }),
     removeRule: (token, id) => request('/v1/recurring/' + encodeURIComponent(id), { method: 'DELETE', token }),
     receiptURL: (id, ix) => cfg.url + '/v1/transactions/' + encodeURIComponent(id) + '/receipts/' + ix,
+    // A PDF document on an entry: attached or replaced, read as pages, taken off again.
+    attachDocument: (token, id, body) => request('/v1/transactions/' + encodeURIComponent(id) + '/document', { method: 'PUT', token, body, timeout: 90_000 }),
+    removeDocument: (token, id) => request('/v1/transactions/' + encodeURIComponent(id) + '/document', { method: 'DELETE', token }),
+    documentURL: id => cfg.url + '/v1/transactions/' + encodeURIComponent(id) + '/document',
+    documentPageURL: (id, page) => cfg.url + '/v1/transactions/' + encodeURIComponent(id) + '/document/pages/' + page,
   };
 }
 

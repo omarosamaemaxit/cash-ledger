@@ -159,6 +159,29 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies) {
         return send(res, 200, await ledger.editEntry(token, entryRoute[1], await readJSON(req, 8192)));
       }
       if (method === 'DELETE' && entryRoute) return send(res, 200, await ledger.deleteEntry(token, entryRoute[1]));
+      // A PDF document on an entry: attached or replaced, read as pages, and taken off again.
+      const pageRoute = /^\/v1\/transactions\/([^/]+)\/document\/pages\/([0-9]{1,3})$/.exec(path ?? '');
+      if (method === 'GET' && pageRoute) {
+        const bytes = await ledger.documentPage(token, pageRoute[1], +pageRoute[2]);
+        res.writeHead(200, { 'content-type': 'image/jpeg', 'content-length': bytes.length, 'content-disposition': 'inline; filename="page.jpg"' });
+        return res.end(bytes);
+      }
+      const documentRoute = /^\/v1\/transactions\/([^/]+)\/document$/.exec(path ?? '');
+      if (documentRoute && method === 'PUT') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        if (uploads >= 3) throw new ApiError(503, 'BUSY');
+        uploads++;
+        try {
+          await ledger.session(token); // Reject invalid credentials before buffering the file.
+          return send(res, 201, await ledger.attachDocument(token, documentRoute[1], await readJSON(req, 22 * MEG)));
+        } finally { uploads--; }
+      }
+      if (documentRoute && method === 'GET') {
+        const { bytes, name } = await ledger.document(token, documentRoute[1]);
+        res.writeHead(200, { 'content-type': 'application/pdf', 'content-length': bytes.length, 'content-disposition': `inline; filename="${String(name).replace(/[^\x20-\x7e]|["\\]/g, '_')}"` });
+        return res.end(bytes);
+      }
+      if (documentRoute && method === 'DELETE') return send(res, 200, await ledger.removeDocument(token, documentRoute[1]));
       const receiptRoute = /^\/v1\/transactions\/([^/]+)\/receipts\/([0-3])$/.exec(path ?? '');
       if (method === 'DELETE' && receiptRoute) return send(res, 200, await ledger.removeReceipt(token, receiptRoute[1], +receiptRoute[2]));
       if (method === 'GET' && receiptRoute) {

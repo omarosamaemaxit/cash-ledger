@@ -8,6 +8,7 @@ import { APIError, apiFor, cairoDate, emptyServer, latin, newest, parseAddress, 
 import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
 import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
+import { pickDocument } from './document';
 import { KeyboardForm } from './keyboard';
 import { ThemeProvider, useTheme } from './theme';
 import { publishWidget } from './widget-publish';
@@ -86,6 +87,8 @@ function LedgerApp() {
   const [syncing,setSyncing]=useState(false), [flash,setFlash]=useState(''), [editing,setEditing]=useState(null);
   // The recorded entry open for changes, and the screen it was opened from, so saving returns there.
   const [editingSaved,setEditingSaved]=useState(null);
+  // The entry whose PDF is open, read page by page from the server.
+  const [docRow,setDocRow]=useState(null);
   const live = useRef(true), epoch = useRef(0), flushing = useRef(false), waiting = useRef([]);
   useEffect(()=>{waiting.current=queue;},[queue]);
   // The queue is read back by the uploader the moment it changes, so the ref and the state
@@ -318,6 +321,7 @@ function LedgerApp() {
   },[who,lastSync]);
   const openPending = row => { const entry=queue.find(e=>e.id===row.id); if(entry){setEditing(entry);go('pending');} };
   const openEdit = row => { if(!row||!row.id)return; setEditingSaved({row,from:page,account}); go('edit'); };
+  const openDocument = row => { if(!row||!row.id||!row.document)return; setDocRow(row); go('document'); };
   async function savePending(patch) {
     if(!editing)return;
     const next={...editing,...patch,state:'queued',error:''};
@@ -371,12 +375,13 @@ function LedgerApp() {
         {!view && busy && <Spinner/>}
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
-          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending} onEditSaved={openEdit}/>}
-          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit}/>}
+          {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
+          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
           {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
           {page==='recurring' && <Recurring rules={view.rules} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} api={api} token={token} run={run} role={who?.role} onChanged={updated} onBack={back}/>}
-          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onEditSaved={openEdit} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
+          {page==='document' && docRow && <DocumentViewer row={docRow} api={api} token={token} onBack={back}/>}
           {page==='edit' && editingSaved && <EditEntry row={editingSaved.row} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} api={api} run={run} online={online} wide={wide} onBack={back} onSaved={()=>{const target=editingSaved;setEditingSaved(null);setFlash('edit.saved');updated();go(target.from||'home',{back:true,account:target.account});}}/>}
           {page==='add' && <Add accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} run={run} online={online} enqueue={enqueue} done={queued=>{updated();if(queued)setFlash('offline.saved');go('home',{back:true});}} wide={wide} initialAccount={account}/>}
         </>}
@@ -528,10 +533,10 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
   </KeyboardForm>;
 }
 
-function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete}){
+function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete, onDocument}){
   const {s,t,money,count,msg}=useTheme();
   const pending=Boolean(row.pending);
-  const actions=Boolean((pending&&onEdit)||(!pending&&onEditSaved)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&onDelete));
+  const actions=Boolean((pending&&onEdit)||(!pending&&onEditSaved)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&row.document&&onDocument)||(!pending&&onDelete));
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
@@ -540,18 +545,20 @@ function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete}){
     {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
     <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
     {!pending&&row.editedBy?<T style={s.small}>{t('row.edited',{name:row.editedBy})}</T>:null}
+    {!pending&&row.document?<T style={s.small}>{t('doc.attached')} · {row.document.name} · {t('doc.pages',{n:count(row.document.pages)})}</T>:null}
     {row.rejected?<T style={s.alertText}>{t('offline.rejectedWhy',{reason:msg(row.rejected)})}</T>:null}
     {actions&&<View style={[s.horizontal,s.wrap]}>
       {pending&&onEdit&&<Button title={t('offline.edit')} variant="secondary" onPress={()=>onEdit(row)}/>}
       {!pending&&onEditSaved&&<Button title={t('row.edit')} variant="secondary" onPress={()=>onEditSaved(row)}/>}
       {!pending&&row.receipts>0&&onReceipt&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}
+      {!pending&&row.document&&onDocument&&<Button title={t('doc.open')} variant="secondary" onPress={()=>onDocument(row)}/>}
       {!pending&&onVoid&&<Button title={t('row.void')} variant="danger" onPress={()=>onVoid(row)}/>}
       {!pending&&onDelete&&<Button title={t('row.delete')} variant="danger" onPress={()=>onDelete(row)}/>}
     </View>}
   </View>;
 }
 
-function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurring,onEdit,onEditSaved}) {
+function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurring,onEdit,onEditSaved,onDocument}) {
   const {s,t,money,count}=useTheme();
   const canWrite=role!=='viewer';
   const waiting=data.rows.filter(r=>r.pending&&!r.rejected);
@@ -579,11 +586,11 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
     </Pressable>)}</View>
     <MonthlyChart rows={data.rows}/>
     <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
-    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
 }
 
-function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved}) {
+function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved,onDocument}) {
   const {s,t,money,count}=useTheme();
   const account=data.accounts.find(a=>a.name===name);
   const all=data.rows.filter(r=>r.account===name);
@@ -613,11 +620,11 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,ex
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
     <Heading>{t('account.entries')}</Heading>
-    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
+    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
   </>;
 }
 
-function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEditSaved,onDeleted,onExport,exportBusy,exportNote}) {
+function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEditSaved,onDeleted,onExport,exportBusy,exportNote,onDocument}) {
   const {s,t,msg,money,count:num}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   const [removing,setRemoving]=useState(null), [removeError,setRemoveError]=useState(''), [removeBusy,setRemoveBusy]=useState(false);
@@ -670,7 +677,7 @@ function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEdi
     </View>
     {!rows.length&&!active?<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>:null}
     {active&&!shown.length?<View style={s.card}><T style={s.muted}>{t('filters.none')}</T></View>:null}
-    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={role!=='viewer'?onEditSaved:undefined} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={role!=='viewer'?onEditSaved:undefined} onDocument={onDocument} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {shown.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
@@ -797,8 +804,22 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
   const {s,t,msg}=useTheme();
   const [kind,setKind]=useState('in'), [account,setAccount]=useState(initialAccount||''), [source,setSource]=useState(''), [amount,setAmount]=useState(''), [date,setDate]=useState(()=>cairoDate()), [note,setNote]=useState('');
   const [photos,setPhotos]=useState([]), [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
+  // A PDF travels with the entry only while the server is reachable: the queue on the phone holds
+  // photos, and a ten megabyte file does not belong in it.
+  const [doc,setDoc]=useState(null), [addingDoc,setAddingDoc]=useState(false);
   const pending=useRef(null);
-  const blocked=busy||addingPhoto;
+  const blocked=busy||addingPhoto||addingDoc;
+  const chooseDoc=async()=>{
+    if(blocked||doc)return;
+    if(!online){setError('doc.offline');return;}
+    setError('');setAddingDoc(true);
+    try{
+      const out=await pickDocument();
+      if(out.error){setError(out.error);return;}
+      if(out.document)setDoc(out.document);
+    }catch{setError('doc.pickFailed');}
+    finally{setAddingDoc(false);}
+  };
   const pick=async camera=>{
     if(photos.length>=4 || blocked) return;
     setError('');setAddingPhoto(true);
@@ -827,6 +848,12 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
     try{
       if(!online){await keep();return;}
       await run(()=>api.add(token,entry));
+      // The entry exists now; the file is attached to it. A file that fails leaves the entry
+      // recorded and says so, instead of losing the numbers that were already typed.
+      if(doc){
+        try{await run(()=>api.attachDocument(token,entry.id,{name:doc.name,data:doc.base64}));}
+        catch(attachError){pending.current=null;setError('doc.attachFailed');done(false);return;}
+      }
       pending.current=null;done(false);
     }catch(e){
       if(failureKind(e.code)==='network'){await keep();return;}
@@ -846,6 +873,13 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
     {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('add.receiptsHint')}</T>
       <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
       {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
+    </>}
+    {kind==='out'&&<><Heading>{t('doc.attach')}</Heading><T style={s.muted}>{t('doc.hint')}</T>
+      <View style={[s.horizontal,s.wrap]}>
+        <Button title={doc?t('doc.replace'):t('doc.attach')} variant="secondary" disabled={blocked} onPress={()=>{setDoc(null);void chooseDoc();}}/>
+        {doc?<Button title={t('doc.remove')} variant="secondary" disabled={blocked} onPress={()=>setDoc(null)}/>:null}
+      </View>
+      {doc?<T style={s.small}>{t('doc.chosen',{name:doc.name})}</T>:null}
     </>}
     <Button title={busy?t('add.saving'):(online?t('add.save'):t('offline.saveLocal'))} disabled={blocked} onPress={submit}/>
     {!online&&<T style={s.small}>{t('offline.addHint')}</T>}
@@ -915,8 +949,10 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
   // because that is how the server is asked to take one off; new ones wait on the phone.
   const [kept,setKept]=useState(()=>Array.from({length:Math.min(row.receipts||0,4)},(_,i)=>i));
   const [removed,setRemoved]=useState([]), [added,setAdded]=useState([]);
-  const [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false);
-  const blocked=busy||addingPhoto, total=kept.length+added.length;
+  // The PDF already on the entry, one chosen in this screen, and whether the old one should go.
+  const [doc,setDoc]=useState(row.document||null), [docPick,setDocPick]=useState(null), [docRemoved,setDocRemoved]=useState(false);
+  const [error,setError]=useState(''), [busy,setBusy]=useState(false), [addingPhoto,setAddingPhoto]=useState(false), [addingDoc,setAddingDoc]=useState(false);
+  const blocked=busy||addingPhoto||addingDoc, total=kept.length+added.length;
   const pick=async camera=>{
     if(total>=4||blocked)return;
     setError('');setAddingPhoto(true);
@@ -928,11 +964,22 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
     finally{setAddingPhoto(false);}
   };
   const dropKept=index=>{setRemoved(xs=>[...xs,index]);setKept(xs=>xs.filter(x=>x!==index));};
+  const chooseDoc=async()=>{
+    if(blocked)return;
+    if(!online){setError('doc.offline');return;}
+    setError('');setAddingDoc(true);
+    try{
+      const out=await pickDocument();
+      if(out.error){setError(out.error);return;}
+      if(out.document){setDocPick(out.document);setDocRemoved(false);}
+    }catch{setError('doc.pickFailed');}
+    finally{setAddingDoc(false);}
+  };
   async function save(){
     if(blocked)return;
     const cents=parseCents(amount), day=latin(date).trim();
     if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
-    if(kind==='in'&&total>0){setError('edit.kindPhoto');return;}
+    if(kind==='in'&&(total>0||docPick||(doc&&!docRemoved))){setError('edit.kindPhoto');return;}
     if(!online){setError('edit.offline');return;}
     setBusy(true);setError('');
     // Taking a photo off closes the gap on the server, so the places are removed from the highest
@@ -951,6 +998,10 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
       }
       if(!cleared)for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
       if(added.length)await run(()=>api.addReceipt(token,row.id,added.map(p=>p.base64)));
+      // The document goes last: a new file replaces whatever was there, and removing is only for
+      // when nothing new was chosen.
+      if(docPick)await run(()=>api.attachDocument(token,row.id,{name:docPick.name,data:docPick.base64}));
+      else if(docRemoved&&doc)await run(()=>api.removeDocument(token,row.id));
       onSaved();
     }catch(e){setError(e.code||'REQUEST_ERROR');}
     finally{setBusy(false);}
@@ -979,8 +1030,49 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
       </>}
       <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||total>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||total>=4} onPress={()=>pick(false)}/></View>
       {added.length>0&&<View style={[s.horizontal,s.wrap]}>{added.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:kept.length+i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setAdded(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
+      <Heading>{t('doc.attach')}</Heading>
+      <T style={s.muted}>{t('doc.hint')}</T>
+      {doc&&!docRemoved&&!docPick?<>
+        <T style={s.small}>{t('doc.chosen',{name:doc.name})} · {t('doc.pages',{n:doc.pages})}</T>
+        <View style={[s.horizontal,s.wrap]}>
+          <Button title={t('doc.replace')} variant="secondary" disabled={blocked} onPress={()=>void chooseDoc()}/>
+          <Button title={t('doc.remove')} variant="secondary" disabled={blocked} onPress={()=>{setDocRemoved(true);setDocPick(null);}}/>
+        </View>
+      </>:<>
+        <View style={[s.horizontal,s.wrap]}>
+          <Button title={docPick?t('doc.replace'):t('doc.attach')} variant="secondary" disabled={blocked} onPress={()=>void chooseDoc()}/>
+          {docRemoved?<Button title={t('common.cancel')} variant="secondary" disabled={blocked} onPress={()=>setDocRemoved(false)}/>:null}
+        </View>
+        {docPick?<T style={s.small}>{t('doc.chosen',{name:docPick.name})}</T>:null}
+        {docRemoved?<T style={s.small}>{t('doc.remove')}</T>:null}
+      </>}
       <Button title={busy?t('edit.saving'):t('edit.save')} disabled={blocked} onPress={save}/>
       {!online&&<T style={s.small}>{t('edit.offline')}</T>}
+    </View>
+  </>;
+}
+
+// The PDF on an entry, read inside the app: the server renders its pages to images, so this is the
+// same viewer the receipt photos already use, with a page at a time and the whole file kept on the
+// server for printing or sharing.
+function DocumentViewer({row,api,token,onBack}) {
+  const {s,t,count}=useTheme();
+  const doc=row.document||{};
+  const pages=Math.max(1,doc.rendered||0);
+  const [page,setPage]=useState(1), [failed,setFailed]=useState(false);
+  const change=next=>{const value=Math.min(Math.max(1,next),pages);if(value!==page){setFailed(false);setPage(value);}};
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{doc.name||t('doc.attached')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <View style={s.card}>
+      <T style={s.small}>{t('doc.page',{n:count(page),total:count(doc.pages||0)})}</T>
+      {failed?<Notice text={t('doc.pageFailed')}/>:
+        <Image accessibilityLabel={doc.name||t('doc.attached')} style={s.receipt} resizeMode="contain" onError={()=>setFailed(true)}
+          source={{uri:api.documentPageURL(row.id,page),headers:{Authorization:'Bearer '+token},cache:'reload'}}/>}
+      <View style={[s.horizontal,s.wrap]}>
+        <Button title={t('doc.previous')} variant="secondary" disabled={page<=1} onPress={()=>change(page-1)}/>
+        <Button title={t('doc.next')} variant="secondary" disabled={page>=pages} onPress={()=>change(page+1)}/>
+      </View>
+      {(doc.pages||0)>(doc.rendered||0)?<T style={s.small}>{t('doc.more',{n:count(doc.rendered||0)})}</T>:null}
     </View>
   </>;
 }

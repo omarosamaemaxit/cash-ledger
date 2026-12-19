@@ -1,5 +1,16 @@
 {
-  "name":"cash-ledger-postgres", "version":"2.0.0", "private":true, "type":"module",
-  "engines":{"node":">=22 <23"}, "dependencies":{"pg":"8.23.1"},
-  "scripts":{"test":"node --test test/*.test.mjs"}
+  "name": "cash-ledger-postgres",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22 <23"
+  },
+  "dependencies": {
+    "mupdf": "1.28.6",
+    "pg": "8.23.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
 }

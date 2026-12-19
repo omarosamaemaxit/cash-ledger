@@ -1,9 +1,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../src/state.mjs';
-import { MAX_CENTS, cents } from '../src/ledger-primitives.mjs';
+import { MAX_CENTS, MAX_DOCUMENT, MAX_IMAGE, cents } from '../src/ledger-primitives.mjs';
 import { accountRows, authLock, digest, safeInteger, totalOf, tx, writeLock } from './db.mjs';
-import { cairoDay, decodeImages, isJpeg, txId, validateAdd, validateFields } from './format.mjs';
+import { cairoDay, decodeDocument, decodeImages, documentName, isJpeg, txId, validateAdd, validateFields } from './format.mjs';
 import { postDue } from './recurring.mjs';
+import { renderDocument } from './document.mjs';
 import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs';
 
 const HEX = /^[0-9a-f]{64}$/;
@@ -201,10 +202,12 @@ export class PgLedger {
     const result=await this.pool.query(`SELECT t.id,to_char(t.booking_date,'YYYY-MM-DD') AS date,t.kind,t.amount_cents,a.name AS account,
       t.source_name,t.note,t.recorded_by,t.recorded_at,(t.voided_at IS NOT NULL) AS voided,
       t.edited_by,t.edited_at,
+      (SELECT json_build_object('name',d.file_name,'pages',d.page_count,'rendered',d.rendered_pages,'size',d.byte_size)
+        FROM entry_documents d WHERE d.transaction_id=t.id) AS document,
       (t.recurring_rule_id IS NOT NULL) AS recurring,
       (SELECT count(*) FROM receipts r WHERE r.transaction_id=t.id)::int AS receipts
       FROM transactions t JOIN accounts a ON a.id=t.account_id WHERE (t.voided_at IS NULL OR $1::boolean) ORDER BY t.sequence_no`,[includeVoided]);
-    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),editedBy:t.edited_by||'',editedAt:t.edited_at?t.edited_at.toISOString():null,receipts:t.receipts,voided:t.voided,recurring:t.recurring})),skipped:0};
+    return {rows:result.rows.map(t=>({id:t.id,date:t.date,kind:t.kind,cents:safeInteger(t.amount_cents),account:t.account,source:t.source_name,note:t.note,by:t.recorded_by,timestamp:t.recorded_at.toISOString(),editedBy:t.edited_by||'',editedAt:t.edited_at?t.edited_at.toISOString():null,receipts:t.receipts,document:t.document||null,voided:t.voided,recurring:t.recurring})),skipped:0};
   }
   async #write(v,op,{ownerOnly=false,code='ROLE_CANNOT_VOID'}={}) {
     return tx(this.pool,async db=>{
@@ -282,8 +285,10 @@ export class PgLedger {
       // The same list rules as a new entry: money in names a source the owner keeps, money out
       // may name a reason that has since left the list.
       if(fields.kind==='in'&&!(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[fields.source,'in'])).rowCount)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
-      // Money in carries no document. The photos have to be removed before the kind changes.
+      // Money in carries no document: neither photos nor a PDF. Both have to be removed before the
+      // kind changes, and the app says exactly that.
       if(fields.kind==='in'&&(await db.query('SELECT 1 FROM receipts WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
+      if(fields.kind==='in'&&(await db.query('SELECT 1 FROM entry_documents WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
       await db.query('UPDATE transactions SET booking_date=$2,kind=$3,amount_cents=$4,account_id=$5,source_name=$6,note=$7 WHERE id=$1',
         [id,fields.date,fields.kind,fields.cents,account.id,fields.source,fields.note]);
       const after={...fields,account:account.name};
@@ -343,6 +348,96 @@ export class PgLedger {
     await this.receipts.remove(result.storage).catch(()=>{});
     return {ok:true,id,receipts:result.count};
   }
+  // ---- A PDF document on an entry, beside its photos ----
+  // The file is rendered before anything is written, so a broken PDF never reaches the ledger and
+  // the pages the phone will read are ready the moment the attach succeeds.
+  async attachDocument(v,id,x) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    const bytes=decodeDocument(x?.data);
+    const name=documentName(x?.name)||'document.pdf';
+    let rendered;
+    try { rendered=renderDocument(bytes); } catch { throw fail(400,'INVALID_DOCUMENT'); }
+    if(!rendered.pageCount||!rendered.pages.length)throw fail(400,'INVALID_DOCUMENT');
+    const written=[];
+    let replaced=[];
+    try {
+      replaced=await this.#write(v,async(db,u)=>{
+        const row=await this.#entryForEdit(db,id);
+        // The document belongs to money out, the same as its photos.
+        if(row.kind!=='out')throw fail(409,'ENTRY_TAKES_NO_RECEIPTS');
+        const prior=(await db.query('SELECT storage_id,file_name FROM entry_documents WHERE transaction_id=$1',[id])).rows[0];
+        const oldPages=(await db.query('SELECT storage_id FROM document_pages WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
+        const pdf=await this.receipts.put(bytes,'pdf');
+        written.push(['pdf',pdf]);
+        // The document row first: its pages point at it.
+        await db.query(`INSERT INTO entry_documents(transaction_id,storage_id,byte_size,sha256,file_name,page_count,rendered_pages,uploaded_by,uploaded_user_id,uploaded_at)
+          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+          ON CONFLICT(transaction_id) DO UPDATE SET storage_id=excluded.storage_id,byte_size=excluded.byte_size,sha256=excluded.sha256,
+            file_name=excluded.file_name,page_count=excluded.page_count,rendered_pages=excluded.rendered_pages,
+            uploaded_by=excluded.uploaded_by,uploaded_user_id=excluded.uploaded_user_id,uploaded_at=excluded.uploaded_at`,
+          [id,pdf,bytes.length,digest(bytes),name,rendered.pageCount,rendered.pages.length,u.display_name,u.id,new Date(this.clock())]);
+        await db.query('DELETE FROM document_pages WHERE transaction_id=$1',[id]);
+        for(const [i,page] of rendered.pages.entries()){
+          const image=await this.receipts.put(page,'jpg');
+          written.push(['jpg',image]);
+          await db.query('INSERT INTO document_pages(transaction_id,page,storage_id,byte_size,sha256) VALUES($1,$2,$3,$4,$5)',
+            [id,i+1,image,page.length,digest(page)]);
+        }
+        await this.#recordEdit(db,id,prior?'document_replace':'document_attach',u,
+          {document:prior?prior.file_name:null},
+          {document:name,pages:rendered.pageCount,bytes:bytes.length});
+        return [...(prior?[['pdf',prior.storage_id]]:[]),...oldPages.map(s=>['jpg',s])];
+      });
+    } catch(e){
+      // Nothing was committed: the files this attempt wrote are leftovers, not ledger content.
+      for(const [ext,file] of written) await this.receipts.remove(file,ext).catch(()=>{});
+      throw e;
+    }
+    // The replaced file goes after the commit, like a deleted entry's photos.
+    for(const [ext,file] of replaced) await this.receipts.remove(file,ext).catch(()=>{});
+    return {ok:true,id,name,pages:rendered.pageCount,rendered:rendered.pages.length,bytes:bytes.length};
+  }
+  // The original file, exactly as it was attached: what a share or a print should hand over.
+  async document(v,id) {
+    await this.session(v);
+    if(!txId(id))throw fail(404,'NOT_FOUND');
+    const row=(await this.pool.query(`SELECT d.storage_id,d.byte_size,d.sha256,d.file_name FROM entry_documents d
+      JOIN transactions t ON t.id=d.transaction_id WHERE t.voided_at IS NULL AND d.transaction_id=$1`,[id])).rows[0];
+    if(!row)throw fail(404,'NOT_FOUND');
+    const bytes=await this.receipts.read(row.storage_id,'pdf',MAX_DOCUMENT);
+    if(bytes.length!==row.byte_size||digest(bytes)!==row.sha256)throw fail(503,'RECEIPT_STORAGE_ERROR');
+    return {bytes,name:row.file_name||'document.pdf'};
+  }
+  // One rendered page, read the way a receipt photo is read.
+  async documentPage(v,id,page) {
+    await this.session(v);
+    if(!txId(id)||!Number.isInteger(page)||page<1||page>200)throw fail(404,'NOT_FOUND');
+    const row=(await this.pool.query(`SELECT p.storage_id,p.byte_size,p.sha256 FROM document_pages p
+      JOIN transactions t ON t.id=p.transaction_id WHERE t.voided_at IS NULL AND p.transaction_id=$1 AND p.page=$2`,[id,page])).rows[0];
+    if(!row)throw fail(404,'NOT_FOUND');
+    const bytes=await this.receipts.read(row.storage_id,'jpg',MAX_IMAGE);
+    if(!isJpeg(bytes)||bytes.length!==row.byte_size||digest(bytes)!==row.sha256)throw fail(503,'RECEIPT_STORAGE_ERROR');
+    return bytes;
+  }
+  async removeDocument(v,id) {
+    if(!txId(id))throw fail(400,'INVALID_TRANSACTION_ID');
+    const files=await tx(this.pool,async db=>{
+      await writeLock(db);
+      const u=await this.#auth(db,v);
+      if(!this.writes)throw fail(503,'WRITES_DISABLED');
+      if(u.role==='viewer')throw fail(403,'ROLE_READ_ONLY');
+      await this.#entryForEdit(db,id);
+      const row=(await db.query('SELECT storage_id,file_name FROM entry_documents WHERE transaction_id=$1',[id])).rows[0];
+      if(!row)throw fail(404,'NOT_FOUND');
+      const pages=(await db.query('SELECT storage_id FROM document_pages WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
+      await db.query('DELETE FROM document_pages WHERE transaction_id=$1',[id]);
+      await db.query('DELETE FROM entry_documents WHERE transaction_id=$1',[id]);
+      await this.#recordEdit(db,id,'document_remove',u,{document:row.file_name},{document:null});
+      return [['pdf',row.storage_id],...pages.map(s=>['jpg',s])];
+    });
+    for(const [ext,file] of files) await this.receipts.remove(file,ext).catch(()=>{});
+    return {ok:true,id};
+  }
   async setOpening(v,x) {
     return this.#write(v,async (db,u)=>{
       const name=typeof x?.account==='string'?x.account.trim():'';
@@ -390,17 +485,20 @@ export class PgLedger {
       // A real delete, as he asked: the account's entries go with it. The app states the count
       // before it calls this, and the audit row keeps the name after the account is gone.
       const receipts=(await db.query('SELECT r.storage_id FROM receipts r JOIN transactions t ON t.id=r.transaction_id WHERE t.account_id=$1',[a.id])).rows.map(r=>r.storage_id);
+      // The entries' documents go with them, rows and files alike.
+      const documents=(await db.query('SELECT d.storage_id FROM entry_documents d JOIN transactions t ON t.id=d.transaction_id WHERE t.account_id=$1',[a.id])).rows.map(r=>r.storage_id);
+      const pages=(await db.query('SELECT p.storage_id FROM document_pages p JOIN transactions t ON t.id=p.transaction_id WHERE t.account_id=$1',[a.id])).rows.map(r=>r.storage_id);
       await db.query('DELETE FROM receipts WHERE transaction_id IN (SELECT id FROM transactions WHERE account_id=$1)',[a.id]);
       const entries=(await db.query('DELETE FROM transactions WHERE account_id=$1 RETURNING id',[a.id])).rowCount;
       await db.query('DELETE FROM account_opening_events WHERE account_id=$1',[a.id]);
       await db.query('DELETE FROM accounts WHERE id=$1',[a.id]);
       await db.query('INSERT INTO account_admin_events(action,account_name,opening_cents,entries_removed,actor_id,actor_label,happened_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
         ['delete',a.name,a.opening_cents,entries,u.id,u.display_name,new Date(this.clock())]);
-      return receipts;
+      return [...receipts.map(s=>['jpg',s]),...documents.map(s=>['pdf',s]),...pages.map(s=>['jpg',s])];
     });
     // Files go after the commit: a leftover file is harmless, a deleted one that a backup still
     // refers to is not.
-    for(const id of files) await this.receipts.remove(id).catch(()=>{});
+    for(const [ext,id] of files) await this.receipts.remove(id,ext).catch(()=>{});
     return {ok:true,name:target};
   }
   async createCategory(v,x) {
@@ -438,11 +536,14 @@ export class PgLedger {
       if(u.role!=='owner')throw fail(403,'OWNER_ONLY');
       if(!(await db.query('SELECT 1 FROM transactions WHERE id=$1',[id])).rowCount)throw fail(404,'NOT_FOUND');
       const receipts=(await db.query('SELECT storage_id FROM receipts WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
+      const documents=(await db.query('SELECT storage_id FROM entry_documents WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
+      const pages=(await db.query('SELECT storage_id FROM document_pages WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
       await db.query('DELETE FROM receipts WHERE transaction_id=$1',[id]);
+      // The document rows go with the entry; the files are removed after the commit.
       await db.query('DELETE FROM transactions WHERE id=$1',[id]);
-      return receipts;
+      return [...receipts.map(s=>['jpg',s]),...documents.map(s=>['pdf',s]),...pages.map(s=>['jpg',s])];
     });
-    for(const storage of files) await this.receipts.remove(storage).catch(()=>{});
+    for(const [ext,storage] of files) await this.receipts.remove(storage,ext).catch(()=>{});
     return {ok:true,id};
   }
   async void(v,id) {

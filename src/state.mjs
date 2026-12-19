@@ -63,26 +63,29 @@ export class DiskState {
 export class DiskReceipts {
   constructor(dir) { this.dir = join(dir, 'receipts'); }
   async init() { await mkdir(this.dir, { recursive: true, mode: 0o700 }); }
-  #file(id) {
+  // Photos keep the .jpg they have always had. A document's original arrives as .pdf beside the
+  // pages rendered from it, so nothing already stored has to be renamed.
+  #file(id, ext = 'jpg') {
     if (!/^[a-f0-9]{48}$/.test(id)) throw new ApiError(404, 'NOT_FOUND');
-    return join(this.dir, id + '.jpg');
+    if (!/^[a-z0-9]{1,8}$/.test(ext)) throw new ApiError(404, 'NOT_FOUND');
+    return join(this.dir, id + '.' + ext);
   }
-  async put(bytes) {
+  async put(bytes, ext = 'jpg') {
     const id = randomBytes(24).toString('hex');
-    await atomicWrite(this.#file(id), bytes);
+    await atomicWrite(this.#file(id, ext), bytes);
     return id;
   }
-  async read(id) {
+  async read(id, ext = 'jpg', max = 4_194_304) {
     let f;
     try {
-      f = await open(this.#file(id), 'r');
+      f = await open(this.#file(id, ext), 'r');
       const stat = await f.stat();
-      if (!stat.isFile() || stat.size > 4_194_304) throw new ApiError(404, 'NOT_FOUND');
+      if (!stat.isFile() || stat.size > max) throw new ApiError(404, 'NOT_FOUND');
       return await f.readFile();
     } catch (e) {
       if (e.code === 'ENOENT') throw new ApiError(404, 'NOT_FOUND');
       throw e;
     } finally { await f?.close(); }
   }
-  async remove(id) { await unlink(this.#file(id)); }
+  async remove(id, ext = 'jpg') { await unlink(this.#file(id, ext)); }
 }

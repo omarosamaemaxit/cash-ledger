@@ -1,6 +1,7 @@
 import test,{before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp,rm,readFile,readdir } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -279,6 +280,70 @@ test('a recorded entry stays editable, its document can arrive later, and every 
   await assert.rejects(ledger.editEntry(ownerToken,auditId,{note:'x'}),{code:'ENTRY_VOIDED'});
 });
 
+test('a PDF document on an entry: attached, read as pages, replaced, removed, and audited',async()=>{
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  const pdf=readFileSync(new URL('./fixtures/sample.pdf',import.meta.url));
+  const data=pdf.toString('base64');
+  const account=(await ledger.accounts(ownerToken)).accounts.find(a=>a.name===cash).name;
+  const documentOf=async id=>(await ledger.transactions(ownerToken)).rows.find(r=>r.id===id).document;
+  const entry={id:randomUUID(),cents:3300,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'فاتورة ورق',images:[]};
+  await ledger.add(ownerToken,entry);
+
+  // A member attaches it; the entry then says what it holds.
+  const attached=await ledger.attachDocument(workerToken,entry.id,{name:'invoice-2291.pdf',data});
+  assert.equal(attached.pages,1);assert.equal(attached.rendered,1);
+  assert.deepEqual(await documentOf(entry.id),{name:'invoice-2291.pdf',pages:1,rendered:1,size:pdf.length});
+
+  // The original comes back byte for byte, and page one comes back as a JPEG the app can show.
+  const original=await ledger.document(ownerToken,entry.id);
+  assert.equal(original.name,'invoice-2291.pdf');
+  assert.ok(original.bytes.equals(pdf));
+  const page=await ledger.documentPage(ownerToken,entry.id,1);
+  assert.equal(page[0],255);assert.equal(page[1],216);assert.ok(page.length>1000);
+  await assert.rejects(ledger.documentPage(ownerToken,entry.id,2),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.document(null,entry.id),{code:'AUTH_REQUIRED'});
+  // A viewer may read the document and may not touch it.
+  assert.ok((await ledger.documentPage(readerToken,entry.id,1)).length>1000);
+  await assert.rejects(ledger.attachDocument(readerToken,entry.id,{name:'x.pdf',data}),{code:'ROLE_READ_ONLY'});
+  await assert.rejects(ledger.removeDocument(readerToken,entry.id),{code:'ROLE_READ_ONLY'});
+
+  // Attaching again replaces it, and the audit says so.
+  await ledger.attachDocument(ownerToken,entry.id,{name:'invoice-2291-v2.pdf',data});
+  assert.equal((await documentOf(entry.id)).name,'invoice-2291-v2.pdf');
+
+  // A file that is not a PDF never reaches the ledger.
+  await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data:Buffer.from('this is not a pdf').toString('base64')}),{code:'INVALID_DOCUMENT'});
+  await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data:''}),{code:'INVALID_DOCUMENT'});
+
+  // Money in carries no document, so the kind cannot change while one is attached.
+  await assert.rejects(ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'}),{code:'ENTRY_HAS_RECEIPTS'});
+  await ledger.removeDocument(ownerToken,entry.id);
+  assert.equal(await documentOf(entry.id),null);
+  await assert.rejects(ledger.documentPage(ownerToken,entry.id,1),{code:'NOT_FOUND'});
+  await ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'});
+  await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data}),{code:'ENTRY_TAKES_NO_RECEIPTS'});
+  await ledger.editEntry(ownerToken,entry.id,{kind:'out',source:'بوفيه'});
+
+  // Who did what, in order.
+  const audit=(await pool.query("SELECT action,actor_label FROM transaction_edits WHERE transaction_id=$1 AND action LIKE 'document%' ORDER BY id",[entry.id])).rows;
+  assert.deepEqual(audit.map(r=>[r.action,r.actor_label]),[['document_attach','موظف'],['document_replace','عمر'],['document_remove','عمر']]);
+
+  // Deleting the entry for good takes the document and its pages with it.
+  await ledger.attachDocument(ownerToken,entry.id,{name:'again.pdf',data});
+  await ledger.deleteEntry(ownerToken,entry.id);
+  assert.equal((await pool.query('SELECT count(*) FROM entry_documents WHERE transaction_id=$1',[entry.id])).rows[0].count,'0');
+  assert.equal((await pool.query('SELECT count(*) FROM document_pages WHERE transaction_id=$1',[entry.id])).rows[0].count,'0');
+
+  // A voided entry has no document to read.
+  const voided={id:randomUUID(),cents:100,date:'2026-12-18',kind:'out',account,source:'بوفيه',note:'x',images:[]};
+  await ledger.add(ownerToken,voided);
+  await ledger.attachDocument(ownerToken,voided.id,{name:'v.pdf',data});
+  await ledger.void(ownerToken,voided.id);
+  await assert.rejects(ledger.document(ownerToken,voided.id),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.documentPage(ownerToken,voided.id,1),{code:'NOT_FOUND'});
+});
+
 test('the edit and document routes are served, and a viewer or a signed-out caller is refused',async t=>{
   const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'));
   const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
@@ -300,6 +365,19 @@ test('the edit and document routes are served, and a viewer or a signed-out call
   assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:readerToken})).status,403);
   assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:workerToken})).status,200);
   assert.equal((await call('/v1/transactions/'+id+'/receipts/0',{method:'DELETE',token:workerToken})).status,404);
+  // The document routes answer, and a viewer or a signed-out caller gets nothing.
+  const pdf=readFileSync(new URL('./fixtures/sample.pdf',import.meta.url)).toString('base64');
+  assert.equal((await call('/v1/transactions/'+id+'/document',{method:'PUT',body:{name:'i.pdf',data:pdf}})).status,401);
+  assert.equal((await call('/v1/transactions/'+id+'/document',{method:'PUT',token:readerToken,body:{name:'i.pdf',data:pdf}})).status,403);
+  const put=await call('/v1/transactions/'+id+'/document',{method:'PUT',token:workerToken,body:{name:'i.pdf',data:pdf}});
+  assert.equal(put.status,201);assert.equal((await put.json()).rendered,1);
+  const file=await call('/v1/transactions/'+id+'/document',{token:workerToken});
+  assert.equal(file.status,200);assert.equal(file.headers.get('content-type'),'application/pdf');
+  const page=await call('/v1/transactions/'+id+'/document/pages/1',{token:workerToken});
+  assert.equal(page.status,200);assert.equal(page.headers.get('content-type'),'image/jpeg');
+  assert.equal((await call('/v1/transactions/'+id+'/document/pages/9',{token:workerToken})).status,404);
+  assert.equal((await call('/v1/transactions/'+id+'/document',{method:'DELETE',token:readerToken})).status,403);
+  assert.equal((await call('/v1/transactions/'+id+'/document',{method:'DELETE',token:workerToken})).status,200);
   await ledger.deleteEntry(ownerToken,id);
 });
 

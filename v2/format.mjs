@@ -1,5 +1,5 @@
 import { ApiError } from '../src/state.mjs';
-import { MAX_CENTS, MAX_IMAGE } from '../src/ledger-primitives.mjs';
+import { MAX_CENTS, MAX_DOCUMENT, MAX_IMAGE } from '../src/ledger-primitives.mjs';
 export const txId = id => typeof id === 'string' && /^[0-9a-f-]{32,36}$/.test(id);
 const formats = new Map();
 function parts(t,zone) {
@@ -35,4 +35,20 @@ export function validateAdd(x,now) {
   if(!x||!txId(x.id)||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
   validateFields(x,now);
   return decodeImages(x.images);
+}
+
+// A PDF, as far as the server can tell before rendering it: the header every PDF starts with, and
+// a size a phone can upload and the ledger is willing to hold.
+export const isPdf = bytes => Buffer.isBuffer(bytes) && bytes.length >= 8 && bytes.length <= MAX_DOCUMENT &&
+  bytes.subarray(0, 5).toString('latin1') === '%PDF-';
+export function decodeDocument(data) {
+  if (typeof data !== 'string' || !data.length || data.length > Math.ceil(MAX_DOCUMENT / 3) * 4 + 4) throw new ApiError(400, 'INVALID_DOCUMENT');
+  const bytes = Buffer.from(data, 'base64');
+  if (!isPdf(bytes)) throw new ApiError(400, 'INVALID_DOCUMENT');
+  return bytes;
+}
+// The name the file had, kept for the list and for sharing it back. It is never used as a path.
+export function documentName(value) {
+  const text = typeof value === 'string' ? value.trim().replace(/[\u0000-\u001f\u007f]/g, '') : '';
+  return [...text].slice(0, 120).join('');
 }

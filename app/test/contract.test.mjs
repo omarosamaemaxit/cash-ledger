@@ -79,6 +79,20 @@ test('editing an entry and its document use the routes the server serves',async(
   ]);
 });
 
+test('a PDF document uses the routes the server serves',async()=>{
+  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
+  const id='0b7d6f2e-1c3a-4d5e-8f90-112233445566';
+  await a.attachDocument('fixture',id,{name:'invoice.pdf',data:'JVBERi0='});
+  await a.removeDocument('fixture',id);
+  assert.deepEqual(calls,[
+    ['/v1/transactions/'+id+'/document','PUT','Bearer fixture',JSON.stringify({name:'invoice.pdf',data:'JVBERi0='})],
+    ['/v1/transactions/'+id+'/document','DELETE','Bearer fixture',undefined],
+  ]);
+  // The viewer asks for one page at a time, by the same address the app builds.
+  assert.equal(a.documentPageURL(id,2),'https://ledger.example/v1/transactions/'+id+'/document/pages/2');
+  assert.equal(a.documentURL(id),'https://ledger.example/v1/transactions/'+id+'/document');
+});
+
 test('recurring rules use the routes the server serves',async()=>{
   const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
   const id='0b7d6f2e-1c3a-4d5e-8f90-112233445566';
