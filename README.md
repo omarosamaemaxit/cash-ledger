@@ -83,6 +83,40 @@ invoice, a signed contract, a receipt that arrived by email.
 This release needs the server from the same commit. Against an older API the document buttons
 answer 404; everything else keeps working.
 
+### Reconciling an account to the balance you can see (mobile 2.6.0)
+
+A ledger drifts: a fee he forgot, a cash payment nobody wrote down. Instead of living with a
+balance he no longer trusts, he types the figure he can actually see and the ledger meets him there.
+
+- **Where.** From an account: a **تسوية / Reconcile** button beside the entry button. It asks the
+  server for that account's balance when it opens, so the gap it shows is the gap that gets
+  recorded rather than a figure from a stale list.
+- **What it shows.** The real balance he types, the balance in the ledger, and the difference
+  between them, with which way it will be recorded: "هيتسجل مصروف بمبلغ ١٬٨٦٢٫٥٠ باسم «فرق تسوية»".
+- **What it writes.** One ordinary entry, named **فرق تسوية** / Reconciliation difference, dated the
+  day it is recorded in Cairo, for exactly the difference — money in when the real balance is
+  higher, money out when it is lower. The account's balance then stands on the figure he typed.
+- **Nothing is hidden.** The gap is a normal entry: it appears in the account's entries, on the
+  home screen, in the statement, in the Excel and PDF exports, and it can be edited, voided or
+  deleted like any other. Repeated gaps are repeated entries, which is how a pattern of missing
+  entries becomes visible instead of being absorbed into a number.
+- **No gap, no entry.** A figure that already matches writes nothing at all and says so.
+- **Who.** Owner and member. A viewer is refused on the server with `ROLE_READ_ONLY`, the same as
+  every other write; the app also hides the button.
+- **An account with no opening balance** is refused with `RECONCILE_NO_OPENING`, because there is no
+  balance to compare the real one with. The screen points at the opening-balance screen.
+- **The route.** `POST /v1/accounts/:name/reconcile` with `{amount, note?, id?}` answers
+  `{ok, changed, balance, difference, entry}`. The optional `id` makes a repeated submit one
+  reconciliation instead of two: the second call answers `duplicate` and writes nothing.
+- **No migration.** Nothing new is stored: the gap is an entry like the ones the ledger already
+  holds. The label belongs to the server rather than to the owner's lists, so a fresh install still
+  starts with no accounts and no sources at all.
+- **Phone and browser.** Both, from the same code: the account screen and the form are one set of
+  components, and the wide layout puts them in the desktop shell.
+
+This release needs the server from the same commit: against an older API the reconcile route
+answers 404 and the screen says the operation did not complete. Everything else keeps working.
+
 ### Editing a recorded entry, and its document afterwards (mobile 2.3.0)
 
 An entry no longer freezes the moment it is saved. He records the expense now and adds the paper
