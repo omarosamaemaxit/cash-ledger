@@ -13,7 +13,10 @@ import { trustedPeers } from '../../src/login-guard.mjs';
 // What a person who hosts this repository gets: a clean clone against a database that has never
 // held anything. Nothing is seeded, and the app's first run creates the first owner.
 // Point PG* at a dedicated empty database and set LEDGER_V2_FRESH_DB=yes to run it.
-if(process.env.LEDGER_V2_FRESH_DB!=='yes')throw Error('Set LEDGER_V2_FRESH_DB=yes only for a dedicated empty Postgres database.');
+// Skipped, rather than failing the whole suite, when no dedicated empty database is pointed at.
+const enabled=process.env.LEDGER_V2_FRESH_DB==='yes';
+if(!enabled)test('fresh install: empty database to first owner',{skip:'set LEDGER_V2_FRESH_DB=yes with PG* pointing at a dedicated empty database'},()=>{});
+if(enabled){
 const FIRST='First owner fixture lavender harbour';
 let pool,store,folder,ledger;
 
@@ -72,3 +75,4 @@ test('the first run creates the owner, signs them in, and then refuses a second 
   assert.equal(signIn.status,200);
   assert.equal((await signIn.json()).username,'owner');
 });
+}
