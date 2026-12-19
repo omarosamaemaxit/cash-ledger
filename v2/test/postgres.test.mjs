@@ -413,6 +413,86 @@ test('the edit and document routes are served, and a viewer or a signed-out call
   await ledger.deleteEntry(ownerToken,id);
 });
 
+test('reconciling an account records the gap as one ordinary entry, and never hides it',async()=>{
+  const account=(await ledger.createAccount(ownerToken,{name:'حساب التسوية',opening:1000})).account;
+  assert.equal(account.balance,100000);
+  const rows=async()=>(await ledger.transactions(ownerToken)).rows.filter(r=>r.account==='حساب التسوية');
+  // The real balance is below what the ledger holds: the gap is money out, dated today in Cairo.
+  const down=await ledger.reconcile(ownerToken,'حساب التسوية',{amount:962.5,note:'رسوم نسيتها'});
+  assert.deepEqual({changed:down.changed,difference:down.difference,balance:down.balance},{changed:true,difference:-3750,balance:96250});
+  const first=await rows();
+  assert.equal(first.length,1);
+  assert.deepEqual({kind:first[0].kind,cents:first[0].cents,source:first[0].source,note:first[0].note,date:first[0].date,by:first[0].by},
+    {kind:'out',cents:3750,source:'فرق تسوية',note:'رسوم نسيتها',date:'2026-12-18',by:'عمر'});
+  assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name==='حساب التسوية').balance,96250);
+  // The same figure again is not a gap: nothing is written, and nothing is hidden either.
+  const same=await ledger.reconcile(ownerToken,'حساب التسوية',{amount:962.5});
+  assert.equal(same.changed,false);assert.equal(same.entry,null);
+  assert.equal((await rows()).length,1);
+  // A second gap is a second entry, the other way, and the balance lands on the figure he typed.
+  const up=await ledger.reconcile(ownerToken,'حساب التسوية',{amount:'1000.00'});
+  assert.equal(up.changed,true);assert.equal(up.difference,3750);
+  const both=await rows();
+  assert.equal(both.length,2);
+  assert.equal(both.find(r=>r.kind==='in').cents,3750);
+  // It stays an ordinary entry: editable afterwards, and its label is not one of the owner's lists.
+  await ledger.editEntry(ownerToken,both.find(r=>r.kind==='in').id,{note:'فرق البنك'});
+  assert.equal((await rows()).find(r=>r.kind==='in').note,'فرق البنك');
+  const lists=await ledger.accounts(ownerToken);
+  assert.ok(!lists.sources.includes('فرق تسوية')&&!lists.outSources.includes('فرق تسوية'));
+  // One id, one reconciliation. Something else lands afterwards, so the same figure is a gap
+  // again; the retry carries the same id and writes nothing a second time.
+  const id=randomUUID();
+  assert.equal((await ledger.reconcile(ownerToken,'حساب التسوية',{amount:900,id})).changed,true);
+  await ledger.add(ownerToken,{id:randomUUID(),cents:100,date:'2026-12-18',kind:'out',account:'حساب التسوية',source:'بوفيه',note:'',images:[]});
+  assert.equal((await ledger.reconcile(ownerToken,'حساب التسوية',{amount:900,id})).duplicate,true);
+  assert.equal((await rows()).length,4);
+  // Anything the ledger cannot hold is refused, never rounded into a silent difference.
+  await assert.rejects(ledger.reconcile(ownerToken,'حساب التسوية',{amount:0.001}),{code:'AMOUNT_INVALID'});
+  await assert.rejects(ledger.reconcile(ownerToken,'لا يوجد',{amount:5}),{code:'ACCOUNT_UNKNOWN'});
+  await assert.rejects(ledger.reconcile(ownerToken,'حساب التسوية',{amount:5,note:'x'.repeat(501)}),{code:'INVALID_TRANSACTION'});
+});
+
+test('an account with no opening balance cannot be reconciled, and a viewer never can',async()=>{
+  await ledger.createAccount(ownerToken,{name:'حساب بلا افتتاحي',opening:0});
+  // The shape a deployment from before the opening balance was set: there is no balance to compare.
+  await pool.query("UPDATE accounts SET opening_cents=NULL WHERE name='حساب بلا افتتاحي'");
+  await assert.rejects(ledger.reconcile(ownerToken,'حساب بلا افتتاحي',{amount:10}),{code:'RECONCILE_NO_OPENING'});
+  assert.equal((await ledger.transactions(ownerToken)).rows.filter(r=>r.account==='حساب بلا افتتاحي').length,0);
+  await assert.rejects(ledger.reconcile(null,'حساب بلا افتتاحي',{amount:10}),{code:'AUTH_REQUIRED'});
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  await assert.rejects(ledger.reconcile(readerToken,'حساب التسوية',{amount:10}),{code:'ROLE_READ_ONLY'});
+  // A member reconciles exactly as the owner does, and the entry carries their name.
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const out=await ledger.reconcile(workerToken,'حساب التسوية',{amount:1234});
+  assert.equal(out.changed,true);
+  assert.equal((await ledger.transactions(ownerToken)).rows.find(r=>r.id===out.entry.id).by,'موظف');
+  assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name==='حساب التسوية').balance,123400);
+});
+
+test('the reconcile route is served, and a signed-out or read-only caller is refused',async t=>{
+  const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'));
+  const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
+  t.after(()=>new Promise(r=>service.close(r)));
+  const base='http://127.0.0.1:'+service.address().port;
+  const call=(path,{method='GET',body,token}={})=>fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
+  const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  // The account's name travels percent-encoded, because it is Arabic.
+  const path='/v1/accounts/'+encodeURIComponent('حساب التسوية')+'/reconcile';
+  assert.equal((await call(path,{method:'POST',body:{amount:1500}})).status,401);
+  assert.equal((await call(path,{method:'POST',token:readerToken,body:{amount:1500}})).status,403);
+  const ok=await call(path,{method:'POST',token:workerToken,body:{amount:1500,note:'جرد'}});
+  assert.equal(ok.status,200);
+  const body=await ok.json();
+  assert.equal(body.changed,true);
+  assert.equal(body.balance,150000);
+  assert.equal(body.entry.label,'فرق تسوية');
+  const row=(await ledger.transactions(ownerToken)).rows.find(r=>r.id===body.entry.id);
+  assert.equal(row.note,'جرد');
+  assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name==='حساب التسوية').balance,150000);
+});
+
 test('recurring rules post themselves from the server, once per month, and stop with their account',async()=>{
   const accounts=await ledger.accounts(ownerToken);
   const account=accounts.accounts[0].name;

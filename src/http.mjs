@@ -176,6 +176,12 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies, web 
       }
       const accountRoute = /^\/v1\/accounts\/([^/]+)$/.exec(path ?? '');
       if (method === 'DELETE' && accountRoute) return send(res, 200, await ledger.deleteAccount(token, decode(accountRoute[1])));
+      // Reconciling an account to the balance the person can see: one ordinary entry for the gap.
+      const reconcileRoute = /^\/v1\/accounts\/([^/]+)\/reconcile$/.exec(path ?? '');
+      if (method === 'POST' && reconcileRoute) {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.reconcile(token, decode(reconcileRoute[1]), await readJSON(req, 4096)));
+      }
       if (method === 'POST' && path === '/v1/categories') {
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 201, await ledger.createCategory(token, await readJSON(req, 4096)));

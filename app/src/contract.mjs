@@ -97,6 +97,9 @@ export function apiFor(cfg, fetcher = fetch, { web = false } = {}) {
     transactions: (token, includeVoided) => request('/v1/transactions' + (includeVoided ? '?include_voided=1' : ''), { token }),
     add: (token, body) => request('/v1/transactions', { method: 'POST', token, body, timeout: 75_000 }),
     opening: (token, account, cents) => request('/v1/accounts/opening-balance', { method: 'PUT', token, body: { account, amount: cents / 100 } }),
+    // Reconciling an account to the balance the person can see: the server works out the gap and
+    // records it as one ordinary entry, so it shows up in the statement like everything else.
+    reconcile: (token, account, body) => request('/v1/accounts/' + encodeURIComponent(account) + '/reconcile', { method: 'POST', token, body }),
     void: (token, id) => request('/v1/transactions/' + encodeURIComponent(id) + '/void', { method: 'POST', token }),
     // What the owner changes from Settings. A real delete is separate from a void on purpose.
     remove: (token, id) => request('/v1/transactions/' + encodeURIComponent(id), { method: 'DELETE', token }),
@@ -141,6 +144,11 @@ export function newest(rows) {
   return rows.slice().reverse().sort((a,b) => b.date.localeCompare(a.date) || b.timestamp.localeCompare(a.timestamp));
 }
 const STRING_KEYS = new Set(Object.keys(STRINGS));
+
+// The name a reconciled gap carries on the server. The entry is an ordinary one; only its label is
+// the server's, so each language can read that label in its own words.
+export const RECONCILE_LABEL = 'فرق تسوية';
+export const sourceLabel = (source, t) => (source === RECONCILE_LABEL && t ? t('reconcile.entryName') : source);
 
 export const errorKey = code => (code && STRING_KEYS.has('err.' + code) ? 'err.' + code : 'err.UNKNOWN');
 export const errorText = (error, t) => (t ? t(errorKey(error?.code)) : (error?.code || 'REQUEST_ERROR'));

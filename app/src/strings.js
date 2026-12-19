@@ -259,6 +259,25 @@ export const STRINGS = {
   'account.add': { ar: 'إضافة حركة على الحساب', en: 'Add an entry to this account' },
   'account.open': { ar: 'عرض التفاصيل ‹', en: 'View details ›' },
 
+  // Reconciling an account to the balance the person can see. The gap is recorded as one ordinary
+  // entry, so what the app says here and what the statement shows are the same fact.
+  'reconcile.action': { ar: 'تسوية', en: 'Reconcile' },
+  'reconcile.title': { ar: 'تسوية الحساب', en: 'Reconcile the account' },
+  'reconcile.hint': { ar: 'اكتب الرصيد الحقيقي اللي شايفه للحساب ده، والبرنامج يحسب الفرق ويسجله حركة باسم «فرق تسوية» بتاريخ النهارده. الفرق مش بيتخفي: بيبان في الكشف وفي حركات الحساب.', en: 'Type the real balance you can see for this account. The app works out the gap and records it as one entry named "Reconciliation difference", dated today. The gap is not hidden: it shows in the statement and in the account\'s entries.' },
+  'reconcile.entryName': { ar: 'فرق تسوية', en: 'Reconciliation difference' },
+  'reconcile.ledgerBalance': { ar: 'الرصيد في البرنامج', en: 'Balance in the ledger' },
+  'reconcile.real': { ar: 'الرصيد الحقيقي ({unit})', en: 'Real balance ({unit})' },
+  'reconcile.difference': { ar: 'الفرق', en: 'The gap' },
+  'reconcile.match': { ar: 'الرصيد مطابق، مفيش فرق هيتسجل.', en: 'The balance already matches, so nothing will be recorded.' },
+  'reconcile.gain': { ar: 'هيتسجل وارد بمبلغ {amount} باسم «فرق تسوية».', en: '{amount} will be recorded as money in, named "Reconciliation difference".' },
+  'reconcile.loss': { ar: 'هيتسجل مصروف بمبلغ {amount} باسم «فرق تسوية».', en: '{amount} will be recorded as money out, named "Reconciliation difference".' },
+  'reconcile.note': { ar: 'ملاحظة على الفرق (اختياري)', en: 'A note on the gap (optional)' },
+  'reconcile.save': { ar: 'تسجيل الفرق', en: 'Record the gap' },
+  'reconcile.saving': { ar: 'بنراجع الرصيد…', en: 'Reconciling…' },
+  'reconcile.done': { ar: 'اتسجل فرق تسوية بمبلغ {amount}. الحساب بقى على {balance}.', en: 'Recorded a reconciliation difference of {amount}. The account now stands at {balance}.' },
+  'reconcile.doneMatch': { ar: 'الرصيد مطابق، مفيش فرق اتسجل.', en: 'The balance matched, so nothing was recorded.' },
+  'reconcile.noOpening': { ar: 'الحساب ده ملوش رصيد افتتاحي، فمفيش رصيد في البرنامج يتحسب عليه الفرق. حدد رصيده الافتتاحي الأول وبعدين اعمل التسوية.', en: 'This account has no opening balance, so the ledger has no balance to compare with. Set its opening balance first, then reconcile.' },
+
   'offline.banner': { ar: 'مش متصل بالسيرفر · آخر تحديث {time}', en: 'No connection to the server · last updated {time}' },
   'offline.bannerNever': { ar: 'مش متصل بالسيرفر · بنعرض آخر نسخة محفوظة على الموبايل.', en: 'No connection to the server · showing the copy saved on the phone.' },
   'offline.pending': { ar: 'في انتظار الرفع: {n}', en: 'Waiting to upload: {n}' },
@@ -464,6 +483,7 @@ export const STRINGS = {
   'err.NOT_FOUND': { ar: 'العنصر غير موجود أو لم يعد متاحاً.', en: 'The item does not exist or is no longer available.' },
   'err.AMOUNT_INVALID': { ar: 'المبلغ لازم يكون صحيح وبحد أقصى رقمين بعد العلامة.', en: 'The amount must be valid, with at most two decimals.' },
   'err.ACCOUNT_UNKNOWN': { ar: 'الحساب غير موجود.', en: 'That account does not exist.' },
+  'err.RECONCILE_NO_OPENING': { ar: 'الحساب ملوش رصيد افتتاحي، فمفيش رصيد يتحسب عليه الفرق. حدد الرصيد الافتتاحي الأول.', en: 'This account has no opening balance, so there is no balance to compare with. Set its opening balance first.' },
   'err.RECEIPT_STORAGE_ERROR': { ar: 'تعذّر تحميل الإيصال من السيرفر.', en: 'The receipt could not be loaded from the server.' },
   'err.INTERNAL_ERROR': { ar: 'حصل خطأ في السيرفر. جرّب تاني.', en: 'The server hit an error. Try again.' },
   'err.REQUEST_ERROR': { ar: 'العملية لم تكتمل. جرّب تاني.', en: 'The operation did not complete. Try again.' },

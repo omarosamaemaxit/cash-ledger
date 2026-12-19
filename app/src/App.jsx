@@ -4,7 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
 import { randomUUID } from 'expo-crypto';
-import { APIError, apiFor, cairoDate, emptyServer, latin, newest, parseAddress, parseCents, probeServer } from './contract.mjs';
+import { APIError, apiFor, cairoDate, emptyServer, latin, newest, parseAddress, parseCents, probeServer, sourceLabel } from './contract.mjs';
 import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary, validEntry } from './offline.mjs';
 import { clearScope, dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
@@ -311,7 +311,7 @@ function LedgerApp() {
   useEffect(()=>{ if(!native)return undefined; const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const go = (next, options={}) => {
     setDirection(options.back ? 'back' : 'forward');
-    if(next==='account'||next==='statement') setAccount(options.account ?? null);
+    if(next==='account'||next==='statement'||next==='reconcile') setAccount(options.account ?? null);
     setPage(next);
   };
   const back = () => go('home',{back:true});
@@ -407,7 +407,8 @@ function LedgerApp() {
         {!view && !busy && !notice && <Button title={t('common.loadData')} onPress={refresh}/>}
         {view && <>
           {page==='home' && <Home data={view} role={who?.role} wide={wide} onOpen={name=>go('account',{account:name})} onAdd={()=>go('add')} onOpening={()=>go('opening')} onAll={()=>go('transactions')} onStatement={()=>go('statement')} onRecurring={()=>go('recurring')} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
-          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
+          {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onReconcile={()=>go('reconcile',{account})} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
+          {page==='reconcile' && <Reconcile name={account} data={view} token={token} api={api} run={run} onBack={back} onSaved={updated}/>}
           {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
           {page==='recurring' && <Recurring rules={view.rules} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} api={api} token={token} run={run} role={who?.role} onChanged={updated} onBack={back}/>}
           {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} wide={wide} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
@@ -587,7 +588,7 @@ function Row({row, wide, onVoid, onReceipt, onEdit, onEditSaved, onDelete, onDoc
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
     {row.recurring&&!pending?<T style={[s.badge,{alignSelf:'flex-start'}]}>{t('row.recurring')}</T>:null}
     <T style={s.label}>{row.account}</T>
-    {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
+    {Boolean(row.source||row.note)&&<T style={s.muted}>{[sourceLabel(row.source,t),row.note].filter(Boolean).join(' · ')}</T>}
     <T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.receipts>0?` · ${t('row.receipts',{n:count(row.receipts)})}`:''}</T>
     {!pending&&row.editedBy?<T style={s.small}>{t('row.edited',{name:row.editedBy})}</T>:null}
     {!pending&&row.document?<T style={s.small}>{t('doc.attached')} · {row.document.name} · {t('doc.pages',{n:count(row.document.pages)})}</T>:null}
@@ -641,7 +642,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
   return <View style={s.homeGrid}><View style={s.homeMain}>{main}</View><View style={s.homeSide}>{side}</View></View>;
 }
 
-function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved,onDocument}) {
+function AccountScreen({name,data,role,wide,onBack,onAdd,onReconcile,onStatement,onExport,exportBusy,exportNote,onEdit,onEditSaved,onDocument}) {
   const {s,t,money,count}=useTheme();
   const account=data.accounts.find(a=>a.name===name);
   const all=data.rows.filter(r=>r.account===name);
@@ -666,12 +667,71 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,ex
     </View>
     <View style={[s.horizontal,s.wrap]}>
       {canWrite&&<Button title={t('account.add')} onPress={onAdd}/>}
+      {canWrite&&<Button title={t('reconcile.action')} variant="secondary" onPress={onReconcile}/>}
       <Button title={t('statement.open')} variant="secondary" onPress={onStatement}/>
       <Button title={exportBusy?t('export.busy'):t('export.button')} variant="secondary" disabled={Boolean(exportBusy)} onPress={onExport}/>
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
     <Heading>{t('account.entries')}</Heading>
     {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} wide={wide} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
+  </>;
+}
+
+// Reconciling an account to the balance the person can see. The screen asks the server for the
+// account's balance when it opens, so the gap it shows is the gap that will be recorded, and what
+// it writes is an ordinary entry in the account's own list rather than a quiet change to a number.
+function Reconcile({name,data,token,api,run,onBack,onSaved}) {
+  const {s,t,msg,money}=useTheme();
+  const known=data.accounts.find(a=>a.name===name)||null;
+  const [balance,setBalance]=useState(known?known.balance:null), [loading,setLoading]=useState(true);
+  const [amount,setAmount]=useState(''), [note,setNote]=useState('');
+  const [error,setError]=useState(''), [busy,setBusy]=useState(false), [done,setDone]=useState(null);
+  useEffect(()=>{
+    let live=true;
+    void (async()=>{
+      try{
+        const fresh=await run(()=>api.accounts(token));
+        if(!live)return;
+        const found=fresh.accounts.find(a=>a.name===name);
+        setBalance(found?found.balance:null);
+      }catch(e){ if(live)setError(e?.code||'REQUEST_ERROR'); }
+      finally{ if(live)setLoading(false); }
+    })();
+    return()=>{live=false;};
+  },[]);
+  const target=parseCents(amount);
+  const difference=target===null||balance===null?null:target-balance;
+  async function save(){
+    if(busy||done||target===null||balance===null)return;
+    setBusy(true);setError('');
+    try{
+      // The id is made here so a second tap on a slow network cannot record the same gap twice.
+      const out=await run(()=>api.reconcile(token,name,{amount:target/100,note:note.trim(),id:randomUUID()}));
+      setBalance(out.balance);
+      setDone(out);
+      onSaved();
+    }catch(e){ setError(e?.code||'REQUEST_ERROR'); }
+    finally{ setBusy(false); }
+  }
+  return <>
+    <View style={[s.horizontal,s.spread]}><Heading>{t('reconcile.title')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
+    <T style={s.muted}>{t('reconcile.hint')}</T>
+    <View style={s.hero}><T style={s.over}>{name}</T><T style={s.big}>{money(balance)}</T><T style={s.heroMuted}>{t('reconcile.ledgerBalance')}</T></View>
+    <Notice text={msg(error)}/>
+    {!loading&&balance===null?<Notice warning text={t('reconcile.noOpening')}/>:null}
+    {done?<>
+      <Notice text={done.changed?t('reconcile.done',{amount:money(Math.abs(done.difference)),balance:money(done.balance)}):t('reconcile.doneMatch')}/>
+      <Button title={t('common.back')} onPress={onBack}/>
+    </>:<View style={s.card}>
+      <Field label={t('reconcile.real',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!busy&&!loading&&balance!==null}/>
+      <T style={s.label}>{t('reconcile.difference')}: {difference===null?'—':money(difference)}</T>
+      {difference===0?<T style={s.small}>{t('reconcile.match')}</T>:null}
+      {difference!==null&&difference>0?<T style={[s.small,s.in]}>{t('reconcile.gain',{amount:money(difference)})}</T>:null}
+      {difference!==null&&difference<0?<T style={[s.small,s.out]}>{t('reconcile.loss',{amount:money(-difference)})}</T>:null}
+      <Field label={t('reconcile.note')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!busy}/>
+      <Button title={busy?t('reconcile.saving'):t('reconcile.save')} disabled={busy||loading||balance===null||target===null} onPress={save}/>
+      {loading?<T style={s.small}>{t('common.loading')}</T>:null}
+    </View>}
   </>;
 }
 
@@ -827,7 +887,7 @@ function StatementRow({row,money}) {
   const {s,t}=useTheme();
   return <View style={s.listRow}>
     <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
-    {Boolean(row.source||row.note)&&<T style={s.muted}>{[row.source,row.note].filter(Boolean).join(' · ')}</T>}
+    {Boolean(row.source||row.note)&&<T style={s.muted}>{[sourceLabel(row.source,t),row.note].filter(Boolean).join(' · ')}</T>}
     <View style={[s.horizontal,s.spread]}><T style={s.small}>{row.date}{row.by?` · ${row.by}`:''}{row.recurring?` · ${t('row.recurring')}`:''}</T><T style={s.small}>{t('statement.running')}: {money(row.running)}</T></View>
   </View>;
 }

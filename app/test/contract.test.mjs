@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { APIError, apiFor, baseConfig, cairoDate, emptyServer, latin, parseCents } from '../src/contract.mjs';
+import { APIError, RECONCILE_LABEL, apiFor, baseConfig, cairoDate, emptyServer, latin, parseCents, sourceLabel } from '../src/contract.mjs';
 const json = (data,status=200)=>new Response(JSON.stringify(data),{status});
 test('parse what people type into a server address, https unless private',async()=>{
   assert.equal(baseConfig('ledger.example').url,'https://ledger.example');
@@ -63,6 +63,16 @@ test('accounts, entry lists and a real delete use the routes the server serves',
     ['/v1/categories/out/'+enc('بوفيه'),'DELETE','Bearer fixture',undefined],
     ['/v1/transactions/0b7d6f2e-1c3a-4d5e-8f90-112233445566','DELETE','Bearer fixture',undefined],
   ]);
+});
+
+test('reconciling an account sends the real balance to its own route',async()=>{
+  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization,o.body]);return json({ok:true});});
+  const body={amount:962.5,note:'رسوم نسيتها',id:'0b7d6f2e-1c3a-4d5e-8f90-112233445566'};
+  await a.reconcile('fixture','خزنة الفرع',body);
+  assert.deepEqual(calls,[['/v1/accounts/'+encodeURIComponent('خزنة الفرع')+'/reconcile','POST','Bearer fixture',JSON.stringify(body)]]);
+  // The gap's own label reads in the language the app is in; any other label is the person's own.
+  assert.equal(sourceLabel(RECONCILE_LABEL,key=>key==='reconcile.entryName'?'Reconciliation difference':key),'Reconciliation difference');
+  assert.equal(sourceLabel('بوفيه',()=>'unused'),'بوفيه');
 });
 
 test('editing an entry and its document use the routes the server serves',async()=>{

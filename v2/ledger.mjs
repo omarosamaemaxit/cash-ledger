@@ -8,6 +8,10 @@ import { renderDocument } from './document.mjs';
 import { normalizeUsername, hashPassword, verifyPassword } from './password.mjs';
 
 const HEX = /^[0-9a-f]{64}$/;
+// The label a reconciled gap carries. It belongs to the server, not to the owner's lists, so a
+// fresh install still starts with no sources at all; the entry it writes is otherwise an ordinary
+// entry that can be edited, voided, deleted and exported like any other.
+export const RECONCILE_LABEL = 'فرق تسوية';
 const same = (a,b) => typeof a==='string'&&typeof b==='string'&&HEX.test(a)&&HEX.test(b)&&timingSafeEqual(Buffer.from(a,'hex'),Buffer.from(b,'hex'));
 const fail = (status,code) => new ApiError(status,code);
 // A name the person typed for an account or for one of the option lists.
@@ -288,8 +292,9 @@ export class PgLedger {
       const account=(await db.query('SELECT id,name FROM accounts WHERE name=$1',[accountName])).rows[0];
       if(!account)throw fail(400,'ACCOUNT_UNKNOWN');
       // The same list rules as a new entry: money in names a source the owner keeps, money out
-      // may name a reason that has since left the list.
-      if(fields.kind==='in'&&!(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[fields.source,'in'])).rowCount)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
+      // may name a reason that has since left the list. A reconciliation's own label is the
+      // server's, so it is never asked of the list: the entry it wrote stays editable.
+      if(fields.kind==='in'&&fields.source!==RECONCILE_LABEL&&!(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[fields.source,'in'])).rowCount)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
       // Money in carries no document: neither photos nor a PDF. Both have to be removed before the
       // kind changes, and the app says exactly that.
       if(fields.kind==='in'&&(await db.query('SELECT 1 FROM receipts WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
@@ -456,6 +461,43 @@ export class PgLedger {
       await db.query('UPDATE accounts SET opening_cents=$1 WHERE id=$2',[value,before.id]);
       await db.query('INSERT INTO account_opening_events(account_id,previous_cents,new_cents,actor_id,happened_at) VALUES($1,$2,$3,$4,$5)',[before.id,before.opening_cents,value,u.id,new Date(this.clock())]);
       return {ok:true,account:name,opening:value/100};
+    });
+  }
+  // ---- Reconciling an account to the balance the person can see ----
+  // The gap is never folded into the balance and never hidden: it is one ordinary entry, dated the
+  // day it is recorded, so the statement shows it beside everything else and a second gap shows up
+  // as a second entry. Owner and member alike, never a viewer.
+  async reconcile(v,name,x) {
+    const raw=x?.amount;
+    const n=typeof raw==='number'?raw:typeof raw==='string'&&raw.trim()?Number(raw.replace(/,/g,'')):NaN;
+    const target=cents(n);
+    if(target===null)throw fail(400,'AMOUNT_INVALID');
+    const note=typeof x?.note==='string'?x.note.trim():'';
+    if([...note].length>500||/[\u0000-\u001f\u007f]/.test(note))throw fail(400,'INVALID_TRANSACTION');
+    return this.#write(v,async(db,u)=>{
+      const accountName=typeof name==='string'?name.trim():'';
+      const account=(await db.query('SELECT id,name,opening_cents FROM accounts WHERE name=$1 FOR UPDATE',[accountName])).rows[0];
+      if(!account)throw fail(400,'ACCOUNT_UNKNOWN');
+      // Without an opening balance there is no balance to compare the real one with. The app says
+      // so and points at the opening-balance screen, rather than guessing a baseline.
+      if(account.opening_cents===null)throw fail(409,'RECONCILE_NO_OPENING');
+      const net=(await db.query(`SELECT COALESCE(sum(CASE WHEN kind='in' THEN amount_cents ELSE -amount_cents END),0) AS change
+        FROM transactions WHERE account_id=$1 AND voided_at IS NULL`,[account.id])).rows[0];
+      const balance=safeInteger(BigInt(account.opening_cents)+BigInt(net.change));
+      const difference=target-balance;
+      // A balance that already matches writes nothing at all: there is no gap to record.
+      if(difference===0)return {ok:true,changed:false,duplicate:false,balance,difference:0,entry:null};
+      // The same id twice is one reconciliation, so a double tap cannot write the gap twice.
+      if(txId(x?.id)){
+        const prior=(await db.query('SELECT recorded_user_id FROM transactions WHERE id=$1',[x.id])).rows[0];
+        if(prior){if(prior.recorded_user_id!==u.id)throw fail(409,'ID_IN_USE');return {ok:true,changed:false,duplicate:true,balance,difference:0,entry:null};}
+      }
+      const amount=Math.abs(difference);
+      if(amount>MAX_CENTS)throw fail(400,'AMOUNT_INVALID');
+      const kind=difference>0?'in':'out', id=txId(x?.id)?x.id:randomBytes(16).toString('hex');
+      await db.query(`INSERT INTO transactions(id,booking_date,kind,amount_cents,account_id,source_name,note,recorded_by,recorded_user_id,recorded_at)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[id,cairoDay(this.clock()),kind,amount,account.id,RECONCILE_LABEL,note,u.display_name,u.id,new Date(this.clock())]);
+      return {ok:true,changed:true,duplicate:false,balance:target,difference,entry:{id,label:RECONCILE_LABEL,kind,cents:amount,note}};
     });
   }
   // ---- What the owner controls from Settings: accounts and the two option lists ----
