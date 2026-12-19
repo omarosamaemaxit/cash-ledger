@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AccessibilityInfo, Animated, AppState, BackHandler, Easing, Image, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
+import { AccessibilityInfo, Animated, AppState, BackHandler, Easing, Image, KeyboardAvoidingView, Linking, Modal, Platform, Pressable, RefreshControl, ScrollView, useWindowDimensions, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Store from 'expo-secure-store';
@@ -9,6 +9,7 @@ import { cacheRecord, failureKind, mergeRows, newEntry, payloadOf, queueSummary,
 import { dropQueued, listQueue, putQueued, readCache, writeCache } from './offline-store';
 import { pickReceipt } from './receipt';
 import { ThemeProvider, useTheme } from './theme';
+import { publishWidget } from './widget-publish';
 import { clearServer, readServer, writeServer } from './server';
 import Users from './Users';
 import { AccountsAdmin, ListsAdmin } from './Manage';
@@ -65,7 +66,7 @@ function Shell() {
 }
 
 function LedgerApp() {
-  const {s,c,t,msg,lang}=useTheme();
+  const {s,c,t,msg,lang,accent}=useTheme();
   const {width} = useWindowDimensions();
   const wide = width >= 700;
   const [who,setWho]=useState(null), [token,setToken]=useState(null), [page,setPage]=useState('home');
@@ -247,6 +248,19 @@ function LedgerApp() {
     const sub=AppState.addEventListener('change',state=>{ if(state==='active') void flushQueue(); });
     return()=>{clearInterval(id);sub.remove();};
   },[token,flushQueue]);
+  // The home-screen widget shows today's totals. Keep the copy on the phone current whenever
+  // the ledger moves, and again when the language or the app colour changes.
+  useEffect(()=>{ void publishWidget({rows: data ? mergeRows(data.rows, queue) : [], lang, accent}); },[data, queue, lang, accent]);
+  // The widget arrives as a deep link: its body opens the app, its + asks for the entry screen.
+  // The screen is opened once the ledger is in hand, so it has accounts to pick from.
+  const [wantAdd,setWantAdd]=useState(false);
+  useEffect(()=>{
+    const open=url=>{ if(String(url||'').toLowerCase().startsWith('cashledger://')) setWantAdd(true); };
+    const sub=Linking.addEventListener('url',e=>open(e.url));
+    void Linking.getInitialURL().then(open).catch(()=>{});
+    return()=>sub.remove();
+  },[]);
+  useEffect(()=>{ if(wantAdd&&token&&data){setWantAdd(false);go('add');} },[wantAdd,token,data]);
   useEffect(()=>{ const sub=BackHandler.addEventListener('hardwareBackPress',()=>{if(token && page!=='home'){go('home');return true;}return false;});return()=>sub.remove(); },[token,page]);
   const go = (next, options={}) => {
     setDirection(options.back ? 'back' : 'forward');

@@ -48,6 +48,10 @@ export const STRINGS = {
   'home.accounts': { ar: 'الحسابات', en: 'Accounts' },
   'home.latest': { ar: 'آخر الحركات', en: 'Latest entries' },
   'home.all': { ar: 'كل الحركات', en: 'All entries' },
+  'widget.in': { ar: 'داخل اليوم', en: 'In today' },
+  'widget.out': { ar: 'خارج اليوم', en: 'Out today' },
+  'widget.add': { ar: 'إضافة حركة', en: 'Add entry' },
+  'widget.empty': { ar: 'لسه مفيش حركات النهاردة', en: 'Nothing recorded today yet' },
   'home.empty': { ar: 'لسه مفيش حركات مسجلة.', en: 'No entries recorded yet.' },
 
   'row.in': { ar: 'وارد', en: 'In' },

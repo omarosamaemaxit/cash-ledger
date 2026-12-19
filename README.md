@@ -36,6 +36,27 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### Home-screen widget (mobile 2.1.0)
+
+A four-cell-wide widget with today's money in and money out, and a `+` that opens the entry screen.
+
+- The totals are today's entries as the app has them, including entries still waiting to upload.
+  An entry the server refused is not counted. The widget reads a small file the app keeps on the
+  phone (`cash-ledger/widget.json`), so it never needs the server or the session.
+- The day rolls over by itself: a file written yesterday renders as "nothing recorded today yet"
+  rather than yesterday's totals, and Android refreshes the widget every 30 minutes.
+- Tapping the card opens the app; the `+` opens the entry screen through the `cashledger://add`
+  deep link.
+- Light and dark follow the system, and the accent follows the colour picked in Settings.
+
+This is a native Android piece (`react-native-android-widget`, registered through its Expo config
+plugin), so it only arrives with a new APK — there is no server change and no data migration.
+`app/assets/widget-preview.png` is the picture Android shows in the widget picker.
+
+To put it on the home screen: long-press an empty spot, choose **Widgets**, open **Cash Ledger**,
+and drag **Cash Ledger** out. It can be widened to four cells or made taller; the layout is built
+for one row and grows from there.
+
 ### Cash Ledger name and icon (mobile 2.0.0)
 
 - The launcher name is **Cash Ledger**. The title inside the app is unchanged, in Arabic as before.
