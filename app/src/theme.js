@@ -60,10 +60,19 @@ function build(c, rtl) {
     chartLabel:{fontSize:9, lineHeight:14, textAlign:'center', width:64}, chartYear:{fontSize:8, lineHeight:11, textAlign:'center'},
     input:{minHeight:48,borderRadius:12,borderWidth:1,borderColor:c.line,backgroundColor:c.panel,color:c.text,fontSize:16,paddingHorizontal:12,paddingVertical:9,textAlign:start}, note:{minHeight:84,textAlignVertical:'top'}, selected:{backgroundColor:c.tint,borderColor:c.mint},
     error:{ backgroundColor:c.redBg,borderColor:c.redLine,borderWidth:1,padding:13,borderRadius:12,gap:8 }, warning:{ backgroundColor:c.yellowBg,borderColor:c.yellowLine,borderWidth:1,padding:11,borderRadius:12,gap:8 }, alertText:{color:c.red,fontSize:14,lineHeight:21}, warnText:{color:c.yellow,fontSize:13,lineHeight:20},
-    listRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.line,borderRadius:16,padding:13,gap:7},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:end},in:{color:c.mint},out:{color:c.red},
+    listRow:{backgroundColor:c.panel,borderWidth:1,borderColor:c.line,borderRadius:16,padding:13,gap:7},
+    // A wide screen has room beside the entry, not above it: the amount, the facts and the
+    // buttons sit on one line instead of stacking into a tall, half-empty card.
+    listRowWide:{flexDirection:'row',alignItems:'center',gap:18,paddingVertical:12},
+    rowHead:{minWidth:132,gap:4,alignItems:'flex-start'},
+    rowFacts:{flex:1,minWidth:200,gap:4},rowFactsStack:{gap:7},
+    rowActions:{flexShrink:0,justifyContent:'flex-end',maxWidth:'52%'},amount:{fontSize:19,fontWeight:'800',fontVariant:['tabular-nums'],textAlign:end},in:{color:c.mint},out:{color:c.red},
     badge:{borderRadius:15,paddingHorizontal:8,paddingVertical:3,fontSize:11,fontWeight:'800',color:c.mint,backgroundColor:c.tint,textAlign:start},
     modal:{flex:1,justifyContent:'center',padding:20,backgroundColor:c.backdrop}, modalCard:{width:'100%',maxWidth:450,alignSelf:'center',backgroundColor:c.panel,padding:18, borderColor:c.line,borderWidth:1,borderRadius:22,gap:14},
     preview:{width:70,height:61,borderRadius:10,backgroundColor:c.base}, receipt:{width:'100%',height:290,backgroundColor:c.base,borderRadius:12},
+    // A document page fills the card's width at its own proportions, instead of sitting at its
+    // intrinsic size in the middle of a wide, empty box.
+    docPage:{width:'100%',backgroundColor:c.base,borderRadius:12},
   };
 }
 

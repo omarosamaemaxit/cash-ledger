@@ -407,7 +407,7 @@ function LedgerApp() {
           {page==='account' && <AccountScreen name={account} data={view} role={who?.role} wide={wide} onBack={back} onAdd={()=>go('add')} onStatement={()=>go('statement',{account})} onExport={()=>exportLedger({account})} exportBusy={exportBusy} exportNote={exportNote} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument}/>}
           {page==='statement' && <Statement name={account} data={view} wide={wide} onBack={back} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote}/>}
           {page==='recurring' && <Recurring rules={view.rules} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} api={api} token={token} run={run} role={who?.role} onChanged={updated} onBack={back}/>}
-          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
+          {page==='transactions' && <Transactions rows={view.rows} skipped={view.skipped} accounts={view.accounts} token={token} run={run} updated={updated} role={who?.role} wide={wide} onEdit={openPending} onEditSaved={openEdit} onDocument={openDocument} onExport={exportLedger} exportBusy={exportBusy} exportNote={exportNote} onDeleted={id=>forget(prev=>({...prev,rows:prev.rows.filter(r=>r.id!==id)}))}/>}
           {page==='opening' && <Opening accounts={view.accounts} token={token} run={run} updated={updated} wide={wide}/>}
           {page==='document' && docRow && <DocumentViewer row={docRow} api={api} token={token} onBack={back}/>}
           {page==='edit' && editingSaved && <EditEntry row={editingSaved.row} accounts={view.accounts} sources={view.sources} outSources={view.outSources||[]} token={token} api={api} run={run} online={online} wide={wide} onBack={back} onSaved={()=>{const target=editingSaved;setEditingSaved(null);setFlash('edit.saved');updated();go(target.from||'home',{back:true,account:target.account});}}/>}
@@ -562,12 +562,13 @@ function Login({hint,onLogin,onUnlock,onChangeServer}) {
   </KeyboardForm>;
 }
 
-function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete, onDocument}){
+function Row({row, wide, onVoid, onReceipt, onEdit, onEditSaved, onDelete, onDocument}){
   const {s,t,money,count,msg}=useTheme();
   const pending=Boolean(row.pending);
   const actions=Boolean((pending&&onEdit)||(!pending&&onEditSaved)||(!pending&&onVoid)||(!pending&&row.receipts>0&&onReceipt)||(!pending&&row.document&&onDocument)||(!pending&&onDelete));
-  return <View style={s.listRow}>
-    <View style={[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
+  return <View style={[s.listRow,wide&&s.listRowWide]}>
+    <View style={wide?s.rowHead:[s.horizontal,s.spread]}><T style={s.badge}>{row.kind==='in'?t('row.in'):t('row.out')}</T><T style={[s.amount,row.kind==='in'?s.in:s.out]}>{row.kind==='in'?'+':'−'} {money(row.cents)}</T></View>
+    <View style={wide?s.rowFacts:s.rowFactsStack}>
     {pending&&<T style={[s.badge,{alignSelf:'flex-start'}]}>{row.rejected?t('offline.rejectedBadge'):t('offline.badge')}</T>}
     {row.recurring&&!pending?<T style={[s.badge,{alignSelf:'flex-start'}]}>{t('row.recurring')}</T>:null}
     <T style={s.label}>{row.account}</T>
@@ -576,7 +577,8 @@ function Row({row, onVoid, onReceipt, onEdit, onEditSaved, onDelete, onDocument}
     {!pending&&row.editedBy?<T style={s.small}>{t('row.edited',{name:row.editedBy})}</T>:null}
     {!pending&&row.document?<T style={s.small}>{t('doc.attached')} · {row.document.name} · {t('doc.pages',{n:count(row.document.pages)})}</T>:null}
     {row.rejected?<T style={s.alertText}>{t('offline.rejectedWhy',{reason:msg(row.rejected)})}</T>:null}
-    {actions&&<View style={[s.horizontal,s.wrap]}>
+    </View>
+    {actions&&<View style={[s.horizontal,s.wrap,wide&&s.rowActions]}>
       {pending&&onEdit&&<Button title={t('offline.edit')} variant="secondary" onPress={()=>onEdit(row)}/>}
       {!pending&&onEditSaved&&<Button title={t('row.edit')} variant="secondary" onPress={()=>onEditSaved(row)}/>}
       {!pending&&row.receipts>0&&onReceipt&&<Button title={t('row.showReceipts')} variant="secondary" onPress={()=>onReceipt(row)}/>}
@@ -615,7 +617,7 @@ function Home({data,role,wide,onOpen,onAdd,onOpening,onAll,onStatement,onRecurri
     </Pressable>)}</View>
     <MonthlyChart rows={data.rows}/>
     <View style={[s.horizontal,s.spread]}><Heading>{t('home.latest')}</Heading><Button title={t('home.all')} variant="secondary" onPress={onAll}/></View>
-    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
+    {data.rows.length ? data.rows.slice(0,4).map((row,i)=><Row key={row.id||i} row={row} wide={wide} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>}
   </>;
 }
 
@@ -649,11 +651,11 @@ function AccountScreen({name,data,role,wide,onBack,onAdd,onStatement,onExport,ex
     </View>
     {exportNote?<Notice warning text={t(exportNote)}/>:null}
     <Heading>{t('account.entries')}</Heading>
-    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
+    {all.length ? all.map((r,i)=><Row key={r.id||i} row={r} wide={wide} onEdit={onEdit} onEditSaved={canWrite?onEditSaved:undefined} onDocument={onDocument}/>) : <View style={s.card}><T style={s.muted}>{t('account.empty')}</T></View>}
   </>;
 }
 
-function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEditSaved,onDeleted,onExport,exportBusy,exportNote,onDocument}) {
+function Transactions({rows,skipped,accounts,token,run,updated,role,wide,onEdit,onEditSaved,onDeleted,onExport,exportBusy,exportNote,onDocument}) {
   const {s,t,msg,money,count:num}=useTheme();
   const [choice,setChoice]=useState(null), [image,setImage]=useState(null), [ix,setIx]=useState(0), [error,setError]=useState(''), [busy,setBusy]=useState(false), [count,setCount]=useState(30), [imageError,setImageError]=useState(false);
   const [removing,setRemoving]=useState(null), [removeError,setRemoveError]=useState(''), [removeBusy,setRemoveBusy]=useState(false);
@@ -706,7 +708,7 @@ function Transactions({rows,skipped,accounts,token,run,updated,role,onEdit,onEdi
     </View>
     {!rows.length&&!active?<View style={s.card}><T style={s.muted}>{t('home.empty')}</T></View>:null}
     {active&&!shown.length?<View style={s.card}><T style={s.muted}>{t('filters.none')}</T></View>:null}
-    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} onEdit={onEdit} onEditSaved={role!=='viewer'?onEditSaved:undefined} onDocument={onDocument} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
+    {shown.slice(0,count).map((r,i)=><Row key={r.id||i} row={r} wide={wide} onEdit={onEdit} onEditSaved={role!=='viewer'?onEditSaved:undefined} onDocument={onDocument} onVoid={role==='owner'&&r.id&&!r.pending ? x=>{setError('');setChoice(x);} : undefined} onDelete={role==='owner'&&r.id&&!r.pending ? x=>{setRemoveError('');setRemoving(x);} : undefined} onReceipt={r.pending?undefined:x=>{setIx(0);setImageError(false);setImage(x);}}/>)}
     {shown.length>count&&<Button title={t('tx.more')} variant="secondary" onPress={()=>setCount(count+30)}/>}
     <Modal transparent animationType="fade" visible={Boolean(choice)} onRequestClose={()=>!busy&&setChoice(null)}><View style={s.modal}><View style={s.modalCard}>
       <Heading>{t('tx.voidTitle')}</Heading>
@@ -1088,14 +1090,18 @@ function DocumentViewer({row,api,token,onBack}) {
   const {s,t,count}=useTheme();
   const doc=row.document||{};
   const pages=Math.max(1,doc.rendered||0);
-  const [page,setPage]=useState(1), [failed,setFailed]=useState(false);
+  // The page is drawn at the card's width in its own proportions, so a wide screen shows a page
+  // and not a stamp in the middle of an empty box. A4 portrait until the image reports itself.
+  const [page,setPage]=useState(1), [failed,setFailed]=useState(false), [ratio,setRatio]=useState(0);
   const change=next=>{const value=Math.min(Math.max(1,next),pages);if(value!==page){setFailed(false);setPage(value);}};
   return <>
     <View style={[s.horizontal,s.spread]}><Heading>{doc.name||t('doc.attached')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
     <View style={s.card}>
       <T style={s.small}>{t('doc.page',{n:count(page),total:count(doc.pages||0)})}</T>
       {failed?<Notice text={t('doc.pageFailed')}/>:
-        <Image accessibilityLabel={doc.name||t('doc.attached')} style={s.receipt} resizeMode="contain" onError={()=>setFailed(true)}
+        <Image accessibilityLabel={doc.name||t('doc.attached')} style={[s.docPage,{aspectRatio:ratio||0.7071}]} resizeMode="contain"
+          onLoad={e=>{const src=e?.nativeEvent?.source;if(src?.width&&src?.height)setRatio(src.width/src.height);}}
+          onError={()=>setFailed(true)}
           source={{uri:api.documentPageURL(row.id,page),headers:imageHeaders(token),cache:'reload'}}/>}
       <View style={[s.horizontal,s.wrap]}>
         <Button title={t('doc.previous')} variant="secondary" disabled={page<=1} onPress={()=>change(page-1)}/>
