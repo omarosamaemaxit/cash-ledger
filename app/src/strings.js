@@ -155,7 +155,6 @@ export const STRINGS = {
   'edit.receiptsHint': { ar: 'تقدر تضيف مستند للحركة بعد ما اتسجلت، أو تشيل واحد. حتى ٤ صور.', en: 'Add a document to an entry after it was recorded, or remove one. Up to 4 photos.' },
   'edit.receiptsKept': { ar: 'مستندات محفوظة', en: 'Saved documents' },
   'edit.removeReceipt': { ar: 'شيل', en: 'Remove' },
-  'edit.kindPhoto': { ar: 'شيل المستندات الأول قبل ما تحوّلها لوارد، لأن الوارد مبيشيلش مستندات.', en: 'Remove the documents first before turning it into money in: money in carries none.' },
 
   'doc.attach': { ar: 'إرفاق مستند PDF', en: 'Attach a PDF document' },
   'doc.replace': { ar: 'استبدال المستند', en: 'Replace the document' },
@@ -494,8 +493,8 @@ export const STRINGS = {
   'err.BODY_TOO_LARGE': { ar: 'حجم الإيصالات أكبر من المسموح.', en: 'The receipts are larger than allowed.' },
   'err.INVALID_TRANSACTION_ID': { ar: 'معرّف الحركة غير صالح.', en: 'That entry ID is not valid.' },
   'err.ENTRY_VOIDED': { ar: 'الحركة دي ملغية، فمينفعش تتعدل. راجع الحركات السارية.', en: 'That entry is voided, so it cannot be edited. Check the active entries.' },
-  'err.ENTRY_HAS_RECEIPTS': { ar: 'شيل مستندات الحركة الأول قبل ما تحوّلها لوارد.', en: 'Remove the entry\'s documents before turning it into money in.' },
-  'err.ENTRY_TAKES_NO_RECEIPTS': { ar: 'الوارد مبيشيلش مستندات. المستندات للمصروف بس.', en: 'Money in carries no documents; documents belong to money out.' },
+  'err.ENTRY_HAS_RECEIPTS': { ar: 'السيرفر ده لسه مش بيحفظ مستندات على الوارد. حدّث السيرفر وجرّب تاني.', en: 'This server does not keep documents on money in yet. Update the server and try again.' },
+  'err.ENTRY_TAKES_NO_RECEIPTS': { ar: 'السيرفر ده لسه مش بيحفظ مستندات على الوارد. حدّث السيرفر وجرّب تاني.', en: 'This server does not keep documents on money in yet. Update the server and try again.' },
   'err.TOO_MANY_RECEIPTS': { ar: 'الحركة ليها ٤ مستندات بالفعل، وهو أقصى عدد.', en: 'The entry already holds 4 documents, which is the maximum.' },
   'err.INVALID_DOCUMENT': { ar: 'الملف مش PDF سليم، أو أكبر من ١٠ ميجا.', en: 'The file is not a valid PDF, or it is larger than 10 MB.' },
   'err.ID_IN_USE': { ar: 'معرّف الحركة مستخدم. راجع قائمة الحركات قبل إعادة المحاولة.', en: 'That entry ID is already used. Check the entry list before retrying.' },

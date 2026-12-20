@@ -1000,7 +1000,7 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
     if(pending.current?.fingerprint!==fingerprint){pending.current={fingerprint,id:randomUUID()};}
     // The id is made here and never changes: a retry, or an upload after the network returns,
     // carries the same one, so the server can tell a repeat from a second entry.
-    const entry={id:pending.current.id,date:day,kind,cents,account,source,note,images:kind==='out'?photos.map(p=>p.base64):[]};
+    const entry={id:pending.current.id,date:day,kind,cents,account,source,note,images:photos.map(p=>p.base64)};
     const keep=async()=>{
       try{await enqueue(entry);pending.current=null;done(true);}
       catch{setError('offline.saveFailed');}
@@ -1031,11 +1031,11 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
     {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
     {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
     <Field label={kind==='out'&&!source?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
-    {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('add.receiptsHint')}</T>
+    <><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('add.receiptsHint')}</T>
       <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
       {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
     </>}
-    {kind==='out'&&<><Heading>{t('doc.attach')}</Heading><T style={s.muted}>{t('doc.hint')}</T>
+    <><Heading>{t('doc.attach')}</Heading><T style={s.muted}>{t('doc.hint')}</T>
       <View style={[s.horizontal,s.wrap]}>
         <Button title={doc?t('doc.replace'):t('doc.attach')} variant="secondary" disabled={blocked} onPress={()=>{setDoc(null);void chooseDoc();}}/>
         {doc?<Button title={t('doc.remove')} variant="secondary" disabled={blocked} onPress={()=>setDoc(null)}/>:null}
@@ -1069,7 +1069,7 @@ function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDisca
   function save(){
     const cents=parseCents(amount), day=latin(date).trim();
     if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
-    onSave({kind,account,source,cents,date:day,note,images:kind==='out'?photos.map(p=>p.base64):[]});
+    onSave({kind,account,source,cents,date:day,note,images:photos.map(p=>p.base64)});
   }
   return <>
     <View style={[s.horizontal,s.spread]}><Heading>{t('offline.editTitle')}</Heading><Button title={t('common.back')} variant="secondary" onPress={onBack}/></View>
@@ -1084,7 +1084,7 @@ function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDisca
       {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
       {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
       <Field label={kind==='out'&&!source?t('add.noteRequired'):t('add.noteOptional')} style={s.note} value={note} onChangeText={setNote} multiline maxLength={500} editable={!blocked}/>
-      {kind==='out'&&<><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('offline.receiptsLocal')}</T>
+      <><Heading>{t('add.receipts')}</Heading><T style={s.muted}>{t('offline.receiptsLocal')}</T>
         <View style={[s.horizontal,s.wrap]}><Button title={t('add.camera')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(true)}/><Button title={t('add.library')} variant="secondary" disabled={blocked||photos.length>=4} onPress={()=>pick(false)}/></View>
         {photos.length>0&&<View style={[s.horizontal,s.wrap]}>{photos.map((p,i)=><View key={p.id} style={s.field}><Image accessibilityLabel={t('add.receiptAlt',{n:i+1})} source={{uri:p.uri||('data:image/jpeg;base64,'+p.base64)}} style={s.preview}/><Button title={t('add.delete')} variant="secondary" disabled={blocked} onPress={()=>setPhotos(xs=>xs.filter(x=>x.id!==p.id))}/></View>)}</View>}
       </>}
@@ -1140,24 +1140,15 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
     if(blocked)return;
     const cents=parseCents(amount), day=latin(date).trim();
     if(!cents||!account||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day>cairoDate()||(kind==='in'&&!source)||(kind==='out'&&!note.trim()&&!source)){setError('add.invalid');return;}
-    if(kind==='in'&&(total>0||docPick||(doc&&!docRemoved))){setError('edit.kindPhoto');return;}
     if(!online){setError('edit.offline');return;}
     setBusy(true);setError('');
     // Taking a photo off closes the gap on the server, so the places are removed from the highest
     // down and each one still means what it did when it was picked.
     const positions=[...removed].sort((a,b)=>b-a);
     const fields={kind,cents,date:day,account,source,note};
-    let cleared=false;
     try{
-      try{await run(()=>api.edit(token,row.id,fields));}
-      catch(e){
-        // Money in carries no document: take them off first, then make the change again.
-        if(e.code!=='ENTRY_HAS_RECEIPTS'||!positions.length)throw e;
-        for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
-        cleared=true;
-        await run(()=>api.edit(token,row.id,fields));
-      }
-      if(!cleared)for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
+      await run(()=>api.edit(token,row.id,fields));
+      for(const position of positions)await run(()=>api.removeReceipt(token,row.id,position));
       if(added.length)await run(()=>api.addReceipt(token,row.id,added.map(p=>p.base64)));
       // The document goes last: a new file replaces whatever was there, and removing is only for
       // when nothing new was chosen.

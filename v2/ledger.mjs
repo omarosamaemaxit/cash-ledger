@@ -358,10 +358,6 @@ export class PgLedger {
       // may name a reason that has since left the list. A reconciliation's own label is the
       // server's, so it is never asked of the list: the entry it wrote stays editable.
       if(fields.kind==='in'&&fields.source!==RECONCILE_LABEL&&!(await db.query('SELECT 1 FROM sources WHERE name=$1 AND kind=$2',[fields.source,'in'])).rowCount)throw fail(400,'INVALID_ACCOUNT_OR_SOURCE');
-      // Money in carries no document: neither photos nor a PDF. Both have to be removed before the
-      // kind changes, and the app says exactly that.
-      if(fields.kind==='in'&&(await db.query('SELECT 1 FROM receipts WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
-      if(fields.kind==='in'&&(await db.query('SELECT 1 FROM entry_documents WHERE transaction_id=$1 LIMIT 1',[id])).rowCount)throw fail(409,'ENTRY_HAS_RECEIPTS');
       await db.query('UPDATE transactions SET booking_date=$2,kind=$3,amount_cents=$4,account_id=$5,source_name=$6,note=$7 WHERE id=$1',
         [id,fields.date,fields.kind,fields.cents,account.id,fields.source,fields.note]);
       const after={...fields,account:account.name};
@@ -382,8 +378,6 @@ export class PgLedger {
     const blobs=decodeImages(x.images);
     return this.#write(v,async(db,u)=>{
       const row=await this.#entryForEdit(db,id);
-      // The document belongs to money out, the same as when the entry is recorded.
-      if(row.kind!=='out')throw fail(409,'ENTRY_TAKES_NO_RECEIPTS');
       const existing=(await db.query('SELECT position FROM receipts WHERE transaction_id=$1 ORDER BY position',[id])).rows;
       if(existing.length+blobs.length>4)throw fail(409,'TOO_MANY_RECEIPTS');
       for(const [i,bytes] of blobs.entries()){
@@ -437,8 +431,6 @@ export class PgLedger {
     try {
       replaced=await this.#write(v,async(db,u)=>{
         const row=await this.#entryForEdit(db,id);
-        // The document belongs to money out, the same as its photos.
-        if(row.kind!=='out')throw fail(409,'ENTRY_TAKES_NO_RECEIPTS');
         const prior=(await db.query('SELECT storage_id,file_name FROM entry_documents WHERE transaction_id=$1',[id])).rows[0];
         const oldPages=(await db.query('SELECT storage_id FROM document_pages WHERE transaction_id=$1',[id])).rows.map(r=>r.storage_id);
         const pdf=await this.receipts.put(bytes,'pdf');

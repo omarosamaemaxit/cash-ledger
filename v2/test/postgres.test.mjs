@@ -274,12 +274,13 @@ test('a recorded entry stays editable, its document can arrive later, and every 
   await assert.rejects(ledger.receipt(ownerToken,entry.id,1),{code:'NOT_FOUND'});
   await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:Array(4).fill(other.toString('base64'))}),{code:'TOO_MANY_RECEIPTS'});
 
-  // Money in carries no document, and an entry holding one cannot become money in.
-  await assert.rejects(ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'}),{code:'ENTRY_HAS_RECEIPTS'});
-  await ledger.removeReceipt(ownerToken,entry.id,0);
+  // Money in keeps its documents like money out: the kind may change while one is attached, and
+  // a photo may arrive on an entry that is money in.
   await ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'});
   assert.equal(await balance(),12000);
-  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:[jpeg.toString('base64')]}),{code:'ENTRY_TAKES_NO_RECEIPTS'});
+  assert.deepEqual(await ledger.receipt(ownerToken,entry.id,0),other);
+  assert.deepEqual(await ledger.addReceipt(ownerToken,entry.id,{images:[jpeg.toString('base64')]}),{ok:true,id:entry.id,receipts:2});
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:Array(4).fill(other.toString('base64'))}),{code:'TOO_MANY_RECEIPTS'});
   await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:[]}),{code:'INVALID_IMAGE'});
 
   // Refusals: a viewer never writes, and a voided entry is not part of the ledger any more.
@@ -348,18 +349,21 @@ test('a PDF document on an entry: attached, read as pages, replaced, removed, an
   await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data:Buffer.from('this is not a pdf').toString('base64')}),{code:'INVALID_DOCUMENT'});
   await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data:''}),{code:'INVALID_DOCUMENT'});
 
-  // Money in carries no document, so the kind cannot change while one is attached.
-  await assert.rejects(ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'}),{code:'ENTRY_HAS_RECEIPTS'});
+  // A PDF belongs to money in as well: the kind may change while one is attached, and one may be
+  // attached to an entry that already is money in.
+  await ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'});
+  assert.equal((await documentOf(entry.id)).name,'invoice-2291-v2.pdf');
   await ledger.removeDocument(ownerToken,entry.id);
   assert.equal(await documentOf(entry.id),null);
   await assert.rejects(ledger.documentPage(ownerToken,entry.id,1),{code:'NOT_FOUND'});
-  await ledger.editEntry(ownerToken,entry.id,{kind:'in',source:'تحويل'});
-  await assert.rejects(ledger.attachDocument(ownerToken,entry.id,{name:'x.pdf',data}),{code:'ENTRY_TAKES_NO_RECEIPTS'});
+  await ledger.attachDocument(ownerToken,entry.id,{name:'income-invoice.pdf',data});
+  assert.equal((await documentOf(entry.id)).name,'income-invoice.pdf');
+  assert.ok((await ledger.documentPage(ownerToken,entry.id,1)).length>1000);
   await ledger.editEntry(ownerToken,entry.id,{kind:'out',source:'بوفيه'});
 
   // Who did what, in order.
   const audit=(await pool.query("SELECT action,actor_label FROM transaction_edits WHERE transaction_id=$1 AND action LIKE 'document%' ORDER BY id",[entry.id])).rows;
-  assert.deepEqual(audit.map(r=>[r.action,r.actor_label]),[['document_attach','موظف'],['document_replace','عمر'],['document_remove','عمر']]);
+  assert.deepEqual(audit.map(r=>[r.action,r.actor_label]),[['document_attach','موظف'],['document_replace','عمر'],['document_remove','عمر'],['document_attach','عمر']]);
 
   // Deleting the entry for good takes the document and its pages with it.
   await ledger.attachDocument(ownerToken,entry.id,{name:'again.pdf',data});
@@ -784,4 +788,30 @@ test('an owner changes a role in place and the change lands on the very next req
   // Put the fixtures back the way the rest of the suite expects them.
   await ledger.changeRole(secondToken,owner.id,{role:'owner'});
   assert.equal((await ledger.session(ownerToken)).role,'owner');
+});
+
+test('money in carries photos and a PDF exactly like money out',async()=>{
+  const account=(await ledger.createAccount(ownerToken,{name:'حساب وارد بصور',opening:'0.00'})).account.name;
+  const photo=jpeg.toString('base64');
+  // Recorded with a photo in the same request that creates it.
+  const entry={id:randomUUID(),cents:7500,date:'2026-12-18',kind:'in',account,source,note:'تحصيل',images:[photo]};
+  assert.deepEqual(await ledger.add(ownerToken,entry),{ok:true});
+  assert.equal((await ledger.transactions(ownerToken)).rows.find(r=>r.id===entry.id).receipts,1);
+  assert.deepEqual(await ledger.receipt(ownerToken,entry.id,0),jpeg);
+  // A second photo after the fact, then a PDF beside it.
+  assert.deepEqual(await ledger.addReceipt(ownerToken,entry.id,{images:[photo]}),{ok:true,id:entry.id,receipts:2});
+  const pdf=readFileSync(new URL('./fixtures/sample.pdf',import.meta.url));
+  await ledger.attachDocument(ownerToken,entry.id,{name:'وارد.pdf',data:pdf.toString('base64')});
+  const row=(await ledger.transactions(ownerToken)).rows.find(r=>r.id===entry.id);
+  assert.equal(row.receipts,2);
+  assert.equal(row.document.name,'وارد.pdf');
+  assert.ok((await ledger.documentPage(ownerToken,entry.id,1)).length>100);
+  // The balance counts it as money in, and the entry keeps its documents.
+  assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name===account).balance,7500);
+  // The same limits as money out: no more than four photos, and only real images.
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:Array(3).fill(photo)}),{code:'TOO_MANY_RECEIPTS'});
+  await assert.rejects(ledger.addReceipt(ownerToken,entry.id,{images:['bm90IGFuIGltYWdl']}),{code:'INVALID_IMAGE'});
+  // A viewer still cannot attach anything to it.
+  const viewerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
+  await assert.rejects(ledger.addReceipt(viewerToken,entry.id,{images:[photo]}),{code:'ROLE_READ_ONLY'});
 });

@@ -75,6 +75,24 @@ Anyone who is not the owner records an entry and it reaches him: a button in the
 This release needs the server from the same commit: migration 010 adds the notes table. Against an
 older API the notifications screen says the server needs updating, and everything else works.
 
+### Receipts and a PDF on money in too (mobile 2.9.0)
+
+Money in now carries the same documents money out has always had: photograph a receipt, pick up to
+four photos, attach a PDF, open it page by page inside the app, replace it, remove it.
+
+- **The server was the real limit.** Money in refused photos with 400 and refused a PDF outright, so
+  this was not only a hidden button: the rule is gone from both the recording path and the
+  after-the-fact attach path, and the app's form is open in both directions.
+- **The same limits.** Four photos, a PDF up to 10 MB, JPEG only, and the same reading path as an
+  expense: the server renders the pages and the app shows them.
+- **Changing direction keeps the documents.** An entry may move between money in and money out with
+  its photos and its PDF still attached; nothing has to be removed first.
+- **Money out is untouched.** Same screens, same rules, same reading.
+- **Both languages, both screens.** The phone and the browser build.
+
+This release needs the server from the same commit: an older API still refuses documents on money
+in, and the app says the server needs updating.
+
 ### Changing a role instead of remaking the account (mobile 2.8.0)
 
 An account created with the wrong role no longer has to be deleted and made again. Settings →

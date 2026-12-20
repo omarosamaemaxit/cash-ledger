@@ -31,8 +31,10 @@ export function validateFields(x,now,rules={}) {
   if(x.kind==='out'&&!source&&!x.note.trim()&&rules.outReason!==false)throw new ApiError(400,'INVALID_TRANSACTION');
   return {date:x.date,kind:x.kind,cents:x.cents,source,note:x.note.trim()};
 }
+// Photos and a PDF belong to any entry: money out has always carried them, and money in now does
+// too, on the same limits and the same reading path.
 export function validateAdd(x,now) {
-  if(!x||!txId(x.id)||!Array.isArray(x.images)||x.images.length>4||(x.kind==='in'&&x.images.length))throw new ApiError(400,'INVALID_TRANSACTION');
+  if(!x||!txId(x.id)||!Array.isArray(x.images)||x.images.length>4)throw new ApiError(400,'INVALID_TRANSACTION');
   validateFields(x,now);
   return decodeImages(x.images);
 }
