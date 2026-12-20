@@ -77,9 +77,11 @@ export class PgLedger {
     if(!result.rowCount)throw fail(409,'USERNAME_IN_USE');
     return result.rows[0];
   }
-  async #audit(db,action,actor,target) {
-    await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,actor_label,target_label,happened_at) VALUES($1,$2,$3,$4,$5,$6)',
-      [action,actor?.id??null,target?.id??null,actor?.label??null,target?.label??null,new Date(this.clock())]);
+  // `detail` carries both sides of a change, the way an entry's edit does, so the trail says what a
+  // role was before and after and not only that somebody touched it.
+  async #audit(db,action,actor,target,detail) {
+    await db.query('INSERT INTO user_admin_events(action,actor_id,target_id,actor_label,target_label,detail_json,happened_at) VALUES($1,$2,$3,$4,$5,$6,$7)',
+      [action,actor?.id??null,target?.id??null,actor?.label??null,target?.label??null,JSON.stringify(detail??{}),new Date(this.clock())]);
   }
   #input(x,roleDefault='member') {
     const username=normalizeUsername(x?.username), name=typeof x?.name==='string'?x.name.trim():'';
@@ -150,6 +152,30 @@ export class PgLedger {
         await this.#audit(db,'reactivate',{id:actor.id,label:actor.display_name},{id:user.id,label:user.display_name});
       }
       return {ok:true,user:{id:user.id,username:user.username,name:user.display_name,active:true}};
+    });
+  }
+  // A role belongs to the account, not to the sign-in. Every request reads it from the users row,
+  // so the new role is what the person's very next action is judged by: a demoted member's write
+  // is refused at once, with no restart and no need to sign them out.
+  async changeRole(v,id,x) {
+    const role=x?.role;
+    if(!['owner','member','viewer'].includes(role))throw fail(400,'INVALID_USER');
+    return tx(this.pool,async db=>{
+      await authLock(db);const actor=await this.#owner(db,v);
+      if(typeof id!=='string'||!(/^[0-9a-f]{24}$/.test(id)))throw fail(404,'NOT_FOUND');
+      const user=(await db.query('SELECT id,username,display_name,role,active FROM users WHERE id=$1 AND username IS NOT NULL',[id])).rows[0];
+      if(!user)throw fail(404,'NOT_FOUND');
+      const same={id:user.id,username:user.username,name:user.display_name,role,active:user.active};
+      if(user.role===role)return {ok:true,user:same,changed:false};
+      // The ledger must always keep someone who can manage it. The last owner cannot be demoted,
+      // whether that owner is another person or the one asking, and the app says why.
+      if(user.active&&user.role==='owner'){
+        const owners=(await db.query("SELECT count(*)::int AS n FROM users WHERE active AND role='owner' AND username IS NOT NULL")).rows[0].n;
+        if(owners<=1)throw fail(409,'LAST_OWNER');
+      }
+      await db.query('UPDATE users SET role=$1 WHERE id=$2',[role,id]);
+      await this.#audit(db,'change_role',{id:actor.id,label:actor.display_name},{id:user.id,label:user.display_name},{role_before:user.role,role_after:role});
+      return {ok:true,user:same,changed:true};
     });
   }
   async deleteUser(v,id) {

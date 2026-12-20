@@ -43,9 +43,20 @@ test('closing a transaction and opening balances use the backend contract',async
 });
 
 test('owner-management calls send bearer and expected verbs and endpoints',async()=>{
-  const calls=[];const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization]);return json({ok:true});});
-  await a.users('fixture');await a.createUser('fixture',{username:'member'});await a.resetUser('fixture','one','fixture-password');await a.deactivateUser('fixture','one');
-  assert.deepEqual(calls,[['/v1/admin/users','GET','Bearer fixture'],['/v1/admin/users','POST','Bearer fixture'],['/v1/admin/users/one/password','PUT','Bearer fixture'],['/v1/admin/users/one/deactivate','POST','Bearer fixture']]);
+  const calls=[];let roleBody;
+  const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,o.headers.authorization]);if(o.body)roleBody=o.body;return json({ok:true});});
+  await a.users('fixture');await a.createUser('fixture',{username:'member'});await a.resetUser('fixture','one','fixture-password');await a.deactivateUser('fixture','one');await a.changeUserRole('fixture','one','viewer');
+  assert.deepEqual(calls,[['/v1/admin/users','GET','Bearer fixture'],['/v1/admin/users','POST','Bearer fixture'],['/v1/admin/users/one/password','PUT','Bearer fixture'],['/v1/admin/users/one/deactivate','POST','Bearer fixture'],['/v1/admin/users/one/role','PATCH','Bearer fixture']]);
+  // The role travels in the body, and only the role: the account keeps its identity.
+  assert.deepEqual(JSON.parse(roleBody),{role:'viewer'});
+});
+
+test('changing the role of an account already created is one patch on that account',async()=>{
+  const calls=[];
+  const a=apiFor(baseConfig('ledger.example'),async(url,o)=>{calls.push([new URL(url).pathname,o.method,JSON.parse(o.body||'null')]);return json({ok:true,user:{id:'one',username:'ahmed',name:'أحمد',role:'viewer',active:true},changed:true});});
+  const out=await a.changeUserRole('fixture','one','viewer');
+  assert.equal(out.changed,true);
+  assert.deepEqual(calls,[['/v1/admin/users/one/role','PATCH',{role:'viewer'}]]);
 });
 
 test('accounts, entry lists and a real delete use the routes the server serves',async()=>{

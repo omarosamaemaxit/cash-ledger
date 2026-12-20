@@ -75,6 +75,29 @@ Anyone who is not the owner records an entry and it reaches him: a button in the
 This release needs the server from the same commit: migration 010 adds the notes table. Against an
 older API the notifications screen says the server needs updating, and everything else works.
 
+### Changing a role instead of remaking the account (mobile 2.8.0)
+
+An account created with the wrong role no longer has to be deleted and made again. Settings →
+**إدارة المستخدمين** gives every account a **تعديل الصلاحية** button that moves it between owner,
+member and viewer, the owner's own account included.
+
+- **Real, and enforced on the server.** Only an owner may change a role; a member who asks is
+  refused before anything else is looked at. The screen is not the guard.
+- **It lands on the next action.** Every request reads the role from the account itself, so a
+  member demoted to viewer is refused the next thing they try to save, with their session intact.
+  Nobody signs out and nothing restarts.
+- **The last owner stays.** The only owner on the server cannot be demoted, by someone else or by
+  themselves. The screen says why and keeps the confirm button off; with a second owner in place,
+  an owner may step down.
+- **The trail.** Each change writes one `user_admin_events` row: who changed it, whose role it was,
+  when, and the role before and after, the way an entry's edit keeps both sides of the change.
+  Asking for the role an account already has changes nothing and writes nothing.
+- **Both languages, both screens.** The phone and the browser build show the same button, the same
+  message and the same refusal.
+
+This release needs the server from the same commit: migration 011 adds the audit column and the
+`change_role` action. Against an older API the button answers 404 and everything else works.
+
 ### A PDF document on an entry, read inside the app (mobile 2.4.0)
 
 A document is not always a photo. An entry can now carry a PDF beside its photos: the supplier's

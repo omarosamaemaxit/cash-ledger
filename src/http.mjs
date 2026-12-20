@@ -161,6 +161,12 @@ export function httpServer(ledger, log = console, tls, demoOrigin, proxies, web 
         if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
         return send(res, 200, await ledger.resetUser(token, management[1], await readJSON(req, 4096)));
       }
+      // An account that already exists keeps its identity when its role changes.
+      const roleChange = /^\/v1\/admin\/users\/([^/]+)\/role$/.exec(path ?? '');
+      if (roleChange && method === 'PATCH') {
+        if (!token) throw new ApiError(401, 'AUTH_REQUIRED');
+        return send(res, 200, await ledger.changeRole(token, roleChange[1], await readJSON(req, 4096)));
+      }
       const removal = /^\/v1\/admin\/users\/([^/]+)$/.exec(path ?? '');
       if (removal && method === 'DELETE') return send(res, 200, await ledger.deleteUser(token, removal[1]));
       if (method === 'GET' && path === '/v1/auth/session') return send(res, 200, { ok: true, ...await ledger.session(token) });

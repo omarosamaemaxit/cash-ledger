@@ -730,3 +730,58 @@ test('the browser build is served beside the API, and a browser signs in with a 
   assert.equal((await fetch(base+'/v1/accounts',{headers:{cookie}})).status,401);
   assert.equal((await fetch(base+'/v1/accounts',{headers:{authorization:'Bearer '+ownerToken}})).status,200);
 });
+
+test('an owner changes a role in place and the change lands on the very next request',async()=>{
+  // The member was deactivated further up; bring him back to stand in for a real account.
+  await ledger.reactivateUser(ownerToken,member.id);
+  const token=(await ledger.login('ahmed',RESET)).token;
+  const account=(await ledger.accounts(ownerToken)).accounts[0].name;
+  const entry=()=>({id:randomUUID(),cents:100,date:'2026-12-18',kind:'in',account,source,note:'',images:[]});
+  await ledger.add(token,entry());
+
+  // Demoted to viewer while signed in: no restart, no new sign-in, and the next write is refused.
+  const demoted=await ledger.changeRole(ownerToken,member.id,{role:'viewer'});
+  assert.deepEqual(demoted,{ok:true,user:{id:member.id,username:'ahmed',name:'أحمد',role:'viewer',active:true},changed:true});
+  assert.equal((await ledger.session(token)).role,'viewer');
+  await assert.rejects(ledger.add(token,entry()),{code:'ROLE_READ_ONLY'});
+  // Back to member, same session, and writes work again.
+  await ledger.changeRole(ownerToken,member.id,{role:'member'});
+  await ledger.add(token,entry());
+
+  // Only an owner may change a role, and the refusal comes before anything else is looked at.
+  await assert.rejects(ledger.changeRole(token,member.id,{role:'owner'}),{code:'OWNER_REQUIRED'});
+  // A role the server does not know, and an account that does not exist.
+  await assert.rejects(ledger.changeRole(ownerToken,member.id,{role:'admin'}),{code:'INVALID_USER'});
+  await assert.rejects(ledger.changeRole(ownerToken,member.id,{}),{code:'INVALID_USER'});
+  await assert.rejects(ledger.changeRole(ownerToken,'nope',{role:'viewer'}),{code:'NOT_FOUND'});
+  await assert.rejects(ledger.changeRole(ownerToken,'f'.repeat(24),{role:'viewer'}),{code:'NOT_FOUND'});
+
+  // Asking for the role the account already has changes nothing and leaves no audit row behind.
+  const before=+(await pool.query('SELECT count(*) FROM user_admin_events')).rows[0].count;
+  assert.deepEqual(await ledger.changeRole(ownerToken,member.id,{role:'member'}),
+    {ok:true,user:{id:member.id,username:'ahmed',name:'أحمد',role:'member',active:true},changed:false});
+  assert.equal(+(await pool.query('SELECT count(*) FROM user_admin_events')).rows[0].count,before);
+
+  // The last owner cannot be demoted, including by themselves.
+  await assert.rejects(ledger.changeRole(ownerToken,owner.id,{role:'member'}),{code:'LAST_OWNER'});
+  await assert.rejects(ledger.changeRole(ownerToken,owner.id,{role:'viewer'}),{code:'LAST_OWNER'});
+  assert.equal((await ledger.users(ownerToken)).users.find(u=>u.id===owner.id).role,'owner');
+
+  // With a second owner in place the first may step down, and the trail keeps both sides.
+  const second=(await ledger.createUser(ownerToken,{username:'second',name:'مالك تاني',password:'Fifth fixture amber valley',role:'owner'})).user;
+  const stepped=await ledger.changeRole(ownerToken,owner.id,{role:'member'});
+  assert.equal(stepped.changed,true);assert.equal(stepped.user.role,'member');
+  const audit=(await pool.query("SELECT action,actor_label,target_label,detail_json FROM user_admin_events WHERE action='change_role' ORDER BY id DESC LIMIT 1")).rows[0];
+  assert.equal(audit.actor_label,'عمر');assert.equal(audit.target_label,'عمر');
+  assert.deepEqual(audit.detail_json,{role_before:'owner',role_after:'member'});
+  // The stepped-down owner loses the management routes at once; the remaining owner has them.
+  await assert.rejects(ledger.users(ownerToken),{code:'OWNER_REQUIRED'});
+  const secondToken=(await ledger.login('second','Fifth fixture amber valley')).token;
+  const listed=(await ledger.users(secondToken)).users.map(u=>u.username);
+  assert.ok(listed.includes('second')&&listed.includes('omar')&&listed.includes('ahmed'),listed.join(','));
+  // ...and the new last owner is protected in the same way.
+  await assert.rejects(ledger.changeRole(secondToken,second.id,{role:'viewer'}),{code:'LAST_OWNER'});
+  // Put the fixtures back the way the rest of the suite expects them.
+  await ledger.changeRole(secondToken,owner.id,{role:'owner'});
+  assert.equal((await ledger.session(ownerToken)).role,'owner');
+});

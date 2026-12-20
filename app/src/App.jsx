@@ -374,6 +374,9 @@ function LedgerApp() {
     finally { setExportBusy(''); }
   }
   const run = async (fn) => { try {return await fn();} catch(e) { if(e?.code==='AUTH_REQUIRED') void logoutWhenExpired(); throw e; } };
+  // An owner who changes their own role is somebody else from the next request on: the session is
+  // asked again so the owner-only blocks and the tabs follow what the server now says.
+  const refreshWho=()=>{void api.session(token).then(u=>setWho(u)).catch(()=>{});};
   const updated=()=>setHasQueuedRefresh(x=>x+1);
   // A delete already succeeded on the server: take it off the screen and out of the copy saved on
   // the phone straight away, so a refresh that fails cannot leave it looking like it still exists.
@@ -443,7 +446,7 @@ function LedgerApp() {
       {page==='pending'&&editing
         ? <PendingEdit entry={editing} accounts={view?view.accounts:[]} sources={view?view.sources:[]} outSources={view?view.outSources:[]} wide={wide} busy={syncing} onSave={savePending} onDiscard={discardPending} onBack={back}/>
         : <>
-      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onExport={()=>exportLedger({})} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={native?changeServer:undefined} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
+      {page==='settings' && <Settings who={who} onLogout={leave} wide={wide} api={api} token={token} run={run} onRoleChanged={refreshWho} onExport={()=>exportLedger({})} exportBusy={exportBusy} exportNote={exportNote} server={server} onChangeServer={native?changeServer:undefined} data={view} onChanged={updated} onAccountDeleted={name=>forget(prev=>{
         const accounts=prev.accounts.filter(a=>a.name!==name);
         const total=accounts.length>0&&accounts.every(a=>a.balance!==null)?accounts.reduce((n,a)=>n+a.balance,0):null;
         return {...prev,accounts,total,rows:prev.rows.filter(r=>r.account!==name)};
@@ -1239,7 +1242,7 @@ function DocumentViewer({row,api,token,onBack}) {
   </>;
 }
 
-function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNote,server,onChangeServer,data,onChanged,onAccountDeleted}) {
+function Settings({who,onLogout,wide,api,token,run,onRoleChanged,onExport,exportBusy,exportNote,server,onChangeServer,data,onChanged,onAccountDeleted}) {
   const {s,t,mode,setMode,lang,setLang,accent,setAccent}=useTheme();
   const [confirmServer,setConfirmServer]=useState(false);
   const roleLabel = who?.role==='owner'?t('users.owner'):who?.role==='member'?t('users.member'):t('users.viewer');
@@ -1268,7 +1271,7 @@ function Settings({who,onLogout,wide,api,token,run,onExport,exportBusy,exportNot
     <T style={s.muted}>{t('settings.serverHint')}</T>
     <Button title={t('settings.serverChange')} variant="secondary" onPress={()=>setConfirmServer(true)}/>
   </View>;
-  const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username}/> : null;
+  const usersBlock = who?.role==='owner' ? <Users api={api} token={token} run={run} owner={who.username} onRoleChanged={onRoleChanged}/> : null;
   // Accounts and the two entry lists belong to the owner, like the user list does.
   const manageBlock = who?.role==='owner' ? <><AccountsAdmin api={api} token={token} run={run} data={data} onChanged={onChanged} onDeleted={onAccountDeleted}/><ListsAdmin api={api} token={token} run={run} data={data} onChanged={onChanged}/></> : null;
   const confirm = <Modal transparent animationType="fade" visible={confirmServer} onRequestClose={()=>setConfirmServer(false)}><View style={s.modal}><View style={s.modalCard}>

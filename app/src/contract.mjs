@@ -90,6 +90,8 @@ export function apiFor(cfg, fetcher = fetch, { web = false } = {}) {
     resetUser: (token, id, password) => request('/v1/admin/users/'+encodeURIComponent(id)+'/password',{token,body:{password},method:'PUT'}),
     deactivateUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id)+'/deactivate',{token,method:'POST'}),
     reactivateUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id)+'/reactivate',{token,method:'POST'}),
+    // The role of an account that already exists, changed in place rather than by making a new one.
+    changeUserRole: (token, id, role) => request('/v1/admin/users/'+encodeURIComponent(id)+'/role',{token,body:{role},method:'PATCH'}),
     deleteUser: (token, id) => request('/v1/admin/users/'+encodeURIComponent(id),{token,method:'DELETE'}),
     session: token => request('/v1/auth/session', { token }),
     logout: token => request('/v1/auth/logout', { method: 'POST', token }),
