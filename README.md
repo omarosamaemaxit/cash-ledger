@@ -7,11 +7,11 @@ An Arabic native mobile cash ledger with its own PostgreSQL database. This repos
 
 | النسخة | التاريخ | الحجم | التحميل |
 | --- | --- | --- | --- |
+| 2.8.0 (23) | 2026-12-20 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1JRHHuZZSEAPRiZNdB0EmZhl39jPf9Pfd&export=download&confirm=t) |
 | 2.7.0 (22) | 2026-12-20 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1ByRgpY5_UpabKeSBMeQM2orGPEBefPM0&export=download&confirm=t) |
 | 2.6.0 (21) | 2026-12-20 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1sjzshtgpA6h3Wp5ceb9uTfhX5zYcWhpX&export=download&confirm=t) |
 | 2.4.0 (19) | 2026-12-19 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1oQF3lpUjQw60KG4skbXObmIwonC5QgmM&export=download&confirm=t) |
 | 2.3.0 (18) | 2026-12-19 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=1Hj3ghTj1ydlRW9YijxEg7P28uwdyF_iX&export=download&confirm=t) |
-| 2.2.0 (17) | 2026-12-19 | 24.3 MB | [تنزيل APK](https://drive.usercontent.google.com/download?id=197_vJxpqPdRlW-Vq7TBAOrLYjkN1NBiZ&export=download&confirm=t) |
 
 آخر 5 نسخ محفوظة على Google Drive. الأقدم بيتمسح لوحده. / The newest 5 builds, older ones are removed automatically.
 <!-- releases:end -->
