@@ -497,38 +497,44 @@ test('the reconcile route is served, and a signed-out or read-only caller is ref
   assert.equal((await ledger.accounts(ownerToken)).accounts.find(a=>a.name==='حساب التسوية').balance,150000);
 });
 
-test('what a member records is told to the owner, and the owner\'s own work is not',async()=>{
+test('everybody hears what somebody else recorded, and nobody hears their own',async()=>{
   const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
   const readerToken=(await ledger.login('reader','Fourth fixture copper meadow')).token;
-  const before=(await ledger.notifications(ownerToken)).unread;
-  // The owner's own entry is not news to him.
+  const unread=async token=>(await ledger.notifications(token)).unread;
+  const counts=async()=>[await unread(ownerToken),await unread(workerToken),await unread(readerToken)];
+  const [owner0,worker0,reader0]=await counts();
+  // The owner's entry reaches the two people who did not record it, and not the owner himself.
   await ledger.add(ownerToken,{id:randomUUID(),cents:100,date:'2026-12-18',kind:'out',account:'حساب التسوية',source:'بوفيه',note:'',images:[]});
-  assert.equal((await ledger.notifications(ownerToken)).unread,before);
-  // A member's entry arrives once, saying who recorded it and what it was.
+  assert.deepEqual(await counts(),[owner0,worker0+1,reader0+1]);
+  const ownerNote=(await ledger.notifications(workerToken)).items[0];
+  assert.deepEqual({action:ownerNote.action,actor:ownerNote.actor,kind:ownerNote.kind,cents:ownerNote.cents},
+    {action:'add',actor:'عمر',kind:'out',cents:100});
+  // A member's entry reaches the owner and the viewer, saying who recorded it and what it was.
   const id=randomUUID();
   await ledger.add(workerToken,{id,cents:2500,date:'2026-12-18',kind:'out',account:'حساب التسوية',source:'بوفيه',note:'غدا الفريق',images:[]});
-  const after=await ledger.notifications(ownerToken);
-  assert.equal(after.unread,before+1);
-  const note=after.items[0];
+  assert.deepEqual(await counts(),[owner0+1,worker0+1,reader0+2]);
+  const note=(await ledger.notifications(ownerToken)).items[0];
   assert.deepEqual({action:note.action,entryId:note.entryId,actor:note.actor,kind:note.kind,cents:note.cents,account:note.account,note:note.note,seen:note.seen},
     {action:'add',entryId:id,actor:'موظف',kind:'out',cents:2500,account:'حساب التسوية',note:'غدا الفريق',seen:false});
   // An edit to that entry is a second note, carrying the figure it now holds.
   await ledger.editEntry(workerToken,id,{cents:2600});
   const edited=(await ledger.notifications(ownerToken)).items[0];
   assert.deepEqual({action:edited.action,entryId:edited.entryId,cents:edited.cents},{action:'edit',entryId:id,cents:2600});
+  assert.equal((await ledger.notifications(readerToken)).items[0].action,'edit');
   // Saving a form that changed nothing is not an edit, and not a note either.
-  const quiet=(await ledger.notifications(ownerToken)).unread;
+  const quiet=await counts();
   await ledger.editEntry(workerToken,id,{cents:2600});
-  assert.equal((await ledger.notifications(ownerToken)).unread,quiet);
-  // The notes are the owner's: nobody else reads them, and a viewer is refused like a member.
-  await assert.rejects(ledger.notifications(workerToken),{code:'OWNER_REQUIRED'});
-  await assert.rejects(ledger.notifications(readerToken),{code:'OWNER_REQUIRED'});
+  assert.deepEqual(await counts(),quiet);
+  // Each person opens their own list: a viewer reads their notes like anybody else, and signing
+  // out is the only thing that stops it.
   await assert.rejects(ledger.notifications(null),{code:'AUTH_REQUIRED'});
-  await assert.rejects(ledger.readNotifications(workerToken,{}),{code:'OWNER_REQUIRED'});
-  // Opening them clears the badge, and the row still says it was not new when it was read.
-  const opened=await ledger.readNotifications(ownerToken,{});
+  await assert.rejects(ledger.readNotifications(null,{}),{code:'AUTH_REQUIRED'});
+  const opened=await ledger.readNotifications(workerToken,{});
   assert.equal(opened.unread,0);
-  assert.equal((await ledger.notifications(ownerToken)).items[0].seen,true);
+  assert.equal((await ledger.notifications(workerToken)).items[0].seen,true);
+  // Reading one person's list leaves everybody else's unread count alone.
+  assert.equal((await ledger.notifications(ownerToken)).items[0].seen,false);
+  assert.equal((await ledger.notifications(readerToken)).items[0].seen,false);
   // A member's reconciliation is an entry too, so it is told as well.
   const gap=await ledger.reconcile(workerToken,'حساب التسوية',{amount:2000,note:'جرد'});
   const reconciled=(await ledger.notifications(ownerToken)).items[0];
@@ -539,7 +545,7 @@ test('what a member records is told to the owner, and the owner\'s own work is n
   assert.ok((await ledger.notifications(ownerToken)).items.some(n=>n.entryId===id));
 });
 
-test('the notifications route is served, and only the owner gets the list',async t=>{
+test('the notifications routes are served, and each person reads only their own list',async t=>{
   const service=httpServer(ledger,{warn:()=>{},error:()=>{}},undefined,undefined,trustedPeers('127.0.0.1'));
   const ready=once(service,'listening');service.listen(0,'127.0.0.1');await ready;
   t.after(()=>new Promise(r=>service.close(r)));
@@ -547,8 +553,12 @@ test('the notifications route is served, and only the owner gets the list',async
   const call=(path,{method='GET',body,token}={})=>fetch(base+path,{method,headers:{...(token?{authorization:'Bearer '+token}:{}),...(body?{'content-type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
   const workerToken=(await ledger.login('worker','Third fixture walnut harbour')).token;
   assert.equal((await call('/v1/notifications')).status,401);
-  assert.equal((await call('/v1/notifications',{token:workerToken})).status,403);
-  assert.equal((await call('/v1/notifications/read',{method:'POST',token:workerToken,body:{}})).status,403);
+  // A member and a viewer each get their own list, with their own count.
+  const worker=await call('/v1/notifications',{token:workerToken});
+  assert.equal(worker.status,200);
+  const workerBody=await worker.json();
+  assert.ok(Array.isArray(workerBody.items)&&typeof workerBody.unread==='number');
+  assert.ok(workerBody.items.every(n=>n.actor!=='موظف'));
   const list=await call('/v1/notifications',{token:ownerToken});
   assert.equal(list.status,200);
   const body=await list.json();
@@ -557,6 +567,8 @@ test('the notifications route is served, and only the owner gets the list',async
   const read=await call('/v1/notifications/read',{method:'POST',token:ownerToken,body:{}});
   assert.equal(read.status,200);
   assert.equal((await read.json()).unread,0);
+  // The member's badge is untouched by the owner reading his own.
+  assert.equal((await (await call('/v1/notifications',{token:workerToken})).json()).unread,workerBody.unread);
 });
 
 test('recurring rules post themselves from the server, once per month, and stop with their account',async()=>{

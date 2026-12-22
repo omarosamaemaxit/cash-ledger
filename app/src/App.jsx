@@ -17,6 +17,7 @@ import Users from './Users';
 import { AccountsAdmin, ListsAdmin } from './Manage';
 import Recurring from './recurring-view';
 import Notifications from './notifications-view';
+import { DateField } from './date-picker';
 import { freshSince, newestId } from './notify.mjs';
 import { MonthlyChart } from './chart-view';
 import { shareStatementPdf } from './pdf';
@@ -206,11 +207,11 @@ function LedgerApp() {
     setServer('');setToken(null);setWho(null);setData(null);setBusy(false);setNotice('');setPage('home');setHint('');setSavedUnlock(false);
     setQueueNow([]);setLastSync('');setEditing(null);setFlash('');
   }
-  // The owner's notes. A server older than this release answers 404 here, which means "this
-  // server cannot tell you yet" rather than a failed sync: the screen says so, and the ledger
-  // itself keeps working exactly as it did.
+  // Everybody's notes: what somebody else recorded, whoever they are. A server older than this
+  // release answers 404 here, which means "this server cannot tell you yet" rather than a failed
+  // sync: the screen says so, and the ledger itself keeps working exactly as it did.
   const loadNotes = useCallback(async()=>{
-    if(!token||who?.role!=='owner')return;
+    if(!token)return;
     try{
       const res=await api.notifications(token);
       const fresh=freshSince(noteTop.current,res.items);
@@ -221,11 +222,14 @@ function LedgerApp() {
       if(e.code==='NOT_FOUND')setNotes({items:[],unread:0,unsupported:true});
     }
   },[token,who]);
-  // The phone asks once a minute while the app is in front, so a member's entry shows up without
-  // him pulling the list. Nothing runs while the app is closed: this is not a push notification.
+  // The phone asks once a minute while the app is in front, so somebody else's entry shows up
+  // without anyone pulling the list. Nothing runs while the app is closed: this is not a push
+  // notification.
   useEffect(()=>{
-    noteTop.current=0;setNotes(null);setNoteFresh(null);
-    if(!token||who?.role!=='owner')return undefined;
+    // -1 until the first answer comes back: that answer is the baseline, so the notes that were
+    // already there when the app opened are not announced as if they had just arrived.
+    noteTop.current=-1;setNotes(null);setNoteFresh(null);
+    if(!token)return undefined;
     void loadNotes();
     const id=setInterval(()=>{ if(AppState.currentState==='active') void loadNotes(); },60_000);
     return()=>clearInterval(id);
@@ -234,7 +238,7 @@ function LedgerApp() {
   async function openNotes(){
     setNoteFresh(null);
     go('notes');
-    if(who?.role!=='owner'||!token)return;
+    if(!token)return;
     setNotes(n=>n?{...n,unread:0}:n);
     try{await api.readNotifications(token,[]);}catch{}
   }
@@ -428,7 +432,7 @@ function LedgerApp() {
   // own name instead of repeating it.
   const panel = <>
     <View style={s.header}>{wide?<T style={s.title}>{tabs.find(x=>x.id===page)?.label||(page==='notes'?t('notes.title'):t('app.title'))}</T>:<Brand who={who?.name}/>}
-      {who?.role==='owner'&&<Pressable accessibilityRole="button" accessibilityLabel={t('notes.bell')} onPress={()=>void openNotes()} style={({pressed})=>[s.bell,notes?.unread>0&&s.bellOn,pressed&&s.pressed]}>
+      {<Pressable accessibilityRole="button" accessibilityLabel={t('notes.bell')} onPress={()=>void openNotes()} style={({pressed})=>[s.bell,notes?.unread>0&&s.bellOn,pressed&&s.pressed]}>
         <T style={[s.bellText,notes?.unread>0&&s.bellTextOn]}>{notes?.unread?t('notes.bell')+' '+count(notes.unread):t('notes.bell')}</T>
       </Pressable>}
     </View>
@@ -1026,7 +1030,7 @@ function Add({accounts,sources,outSources,token,run,done,wide,initialAccount,onl
   return <><Heading>{t('add.title')}</Heading><Notice text={msg(error)}/><View style={s.card}>
     <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>!blocked&&changeKind(k)}/>
     <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
-    <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
+    <DateField label={t('add.date')} value={date} onChange={setDate} disabled={blocked} hint={t('date.hint')}/>
     <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
     {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
     {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
@@ -1079,7 +1083,7 @@ function PendingEdit({entry,accounts,sources,outSources,wide,busy,onSave,onDisca
     <View style={s.card}>
       <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>{if(blocked||k===kind)return;setKind(k);setSource('');}}/>
       <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
-      <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
+      <DateField label={t('add.date')} value={date} onChange={setDate} disabled={blocked} hint={t('date.hint')}/>
       <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
       {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
       {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}
@@ -1167,7 +1171,7 @@ function EditEntry({row,accounts,sources,outSources,token,api,run,online,onSaved
       <T style={s.muted}>{t('edit.hint')}</T>
       <Picks title={t('add.kind')} options={[{id:'in',name:t('add.inKind')},{id:'out',name:t('add.outKind')}]} value={kind} onSelect={k=>{if(blocked||k===kind)return;setKind(k);setSource('');}}/>
       <Field label={t('add.amount',{unit:t('money.unit')})} value={amount} onChangeText={setAmount} keyboardType="decimal-pad" placeholder="0.00" editable={!blocked}/>
-      <Field label={t('add.date')} value={date} onChangeText={v=>setDate(latin(v))} maxLength={10} autoCorrect={false} editable={!blocked}/>
+      <DateField label={t('add.date')} value={date} onChange={setDate} disabled={blocked} hint={t('date.hint')}/>
       <Picks title={kind==='in'?t('add.accountTo'):t('add.accountFrom')} options={accounts.filter(a=>a.name).map(a=>({id:a.name,name:a.name}))} value={account} onSelect={x=>!blocked&&setAccount(x)}/>
       {kind==='in'&&<Picks title={t('add.source')} options={sources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(x)}/>}
       {kind==='out'&&outSources.length>0&&<><Picks title={t('add.reason')} options={outSources.map(x=>({id:x,name:x}))} value={source} onSelect={x=>!blocked&&setSource(source===x?'':x)}/><T style={s.small}>{t('add.reasonHint')}</T></>}

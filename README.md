@@ -52,6 +52,29 @@ cd android
 ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a
 ```
 
+### A date you pick, and notes for everybody (mobile 2.10.0)
+
+The date on a new entry is no longer typed. Tapping it opens a month you page through: the day you
+pick is the day the entry is recorded, the current month opens on it, and a day that has not
+happened yet cannot be picked, because the server refuses a future date anyway. The same field is
+used when an entry is edited, on the phone and in the browser, in Arabic and in English.
+
+Notifications are no longer the owner's alone. Everybody hears what somebody else recorded:
+
+- **Each person gets their own list.** A member sees the owner's entries and the other members';
+  the owner sees theirs. The header button and its count are on every account.
+- **Your own work is still not news to you.** Recording, changing or reconciling an entry writes a
+  note for everybody else and none for the person who did it. A deactivated account gets none.
+- **An empty list is a starting point, not a reason to stay quiet.** The first entry anybody else
+  records after you open the app now raises the banner; before this release the first one after an
+  empty list was counted but never announced.
+- **Nothing else changed.** No push notification, no approval step, and the entry still saves the
+  moment it is saved.
+
+This release needs the server from the same commit: migration 012 addresses each note to its
+recipient. Against an older API the notifications screen says the server needs updating, and
+everything else works.
+
 ### What other people record, told to the owner (mobile 2.7.0)
 
 Anyone who is not the owner records an entry and it reaches him: a button in the app's header,
@@ -74,6 +97,7 @@ Anyone who is not the owner records an entry and it reaches him: a button in the
 
 This release needs the server from the same commit: migration 010 adds the notes table. Against an
 older API the notifications screen says the server needs updating, and everything else works.
+2.10.0 widened this from the owner alone to every user; the section above replaces this rule.
 
 ### Receipts and a PDF on money in too (mobile 2.9.0)
 

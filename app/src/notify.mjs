@@ -10,7 +10,12 @@ export function newestId(items) {
 
 // The newest row that is newer than the one already on screen, so the banner names the entry that
 // just landed rather than an older one. The server sends the list newest first.
+//
+// A negative baseline means no answer has come back yet: the first answer after signing in is the
+// baseline, not news. Zero is a real baseline (the list was empty), so the first entry anybody
+// records afterwards is announced like any other.
 export function freshSince(top, items) {
-  if (!top) return null;
-  return (items || []).find(item => Number(item?.id) > top) || null;
+  const baseline = Number(top);
+  if (!Number.isFinite(baseline) || baseline < 0) return null;
+  return (items || []).find(item => Number(item?.id) > baseline) || null;
 }

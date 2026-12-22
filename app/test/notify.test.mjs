@@ -16,8 +16,12 @@ test('the newest id is what the next check compares against', () => {
 
 test('only a row newer than the one already known is announced', () => {
   const items = [row(9), row(8), row(7)];
-  // The first answer after signing in is the baseline, not news.
-  assert.equal(freshSince(0, items), null);
+  // Until the first answer comes back there is no baseline, so nothing is announced yet.
+  assert.equal(freshSince(-1, items), null);
+  assert.equal(freshSince(undefined, items), null);
+  // An empty list is a baseline too: the first entry recorded afterwards is news.
+  assert.equal(freshSince(0, items).id, 9);
+  assert.equal(freshSince(0, []), null);
   assert.equal(freshSince(9, items), null);
   assert.equal(freshSince(7, items).id, 9);
   assert.equal(freshSince(8, items).id, 9);
