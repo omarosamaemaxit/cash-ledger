@@ -3,7 +3,7 @@ import { Modal, Pressable, View } from 'react-native';
 import { useTheme } from './theme';
 import { Button, T } from './ui';
 import { cairoDate } from './contract.mjs';
-import { dayNumber, longDay, monthGrid, monthTitle, parseDay, shiftMonth, weekdayNames } from './date-picker.mjs';
+import { dayNumber, longDay, monthGrid, monthTitle, parseDay, shiftMonth, weekdayNames } from './date-grid.mjs';
 
 // The first column of the calendar. Sunday, as the week is written in Egypt in both languages.
 const FIRST_DAY = 0;

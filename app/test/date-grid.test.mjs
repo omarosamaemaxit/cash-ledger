@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dayNumber, daysInMonth, isoDay, longDay, monthGrid, monthTitle, parseDay, shiftMonth, weekdayNames } from '../src/date-picker.mjs';
+import { dayNumber, daysInMonth, isoDay, longDay, monthGrid, monthTitle, parseDay, shiftMonth, weekdayNames } from '../src/date-grid.mjs';
 
 test('a day string is read as its parts, and anything else is refused', () => {
   assert.deepEqual(parseDay('2026-12-22'), { year: 2026, month: 11, day: 22 });
